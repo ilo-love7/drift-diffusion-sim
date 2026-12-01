@@ -279,7 +279,7 @@ def run_mesh_convergence() -> dict:
     """
     print("  mesh convergence (h_min sweep at 0.4 V)")
     rows = []
-    for h_min in (0.080, 0.050, 0.040, 0.030, 0.020, 0.015, 0.010, 0.007):
+    for h_min in (0.080, 0.050, 0.020, 0.010, 0.004, 0.002, 0.001, 0.0005):
         dev = PNJunction()
         dev._build_mesh(h_min=h_min, h_max=8.0)
         dev.solve(0.4)
@@ -293,7 +293,7 @@ def run_mesh_convergence() -> dict:
             "flat_conservative_pct": float(
                 (jt.max() - jt.min()) / abs(np.median(jt)) * 100.0),
         })
-        print(f"    h_min={h_min:.3f}  nodes={dev.n_nodes:4d}  "
+        print(f"    h_min={h_min:.4f}  nodes={dev.n_nodes:4d}  "
               f"J={cons['J']:.4f}  flat={rows[-1]['flat_conservative_pct']:.3f}%")
     df = pd.DataFrame(rows)
 
@@ -303,7 +303,8 @@ def run_mesh_convergence() -> dict:
     ratio = coarse["h_min"] / fine["h_min"]
     j0 = fine["J_conservative"] + (fine["J_conservative"]
                                    - coarse["J_conservative"]) / (ratio - 1.0)
-    default_j = float(df.loc[df["h_min"] == 0.050, "J_conservative"].iloc[0])
+    default_j = float(df.loc[df["h_min"] == PNJunction.h_min,
+                             "J_conservative"].iloc[0])
 
     fig, axes = plt.subplots(1, 2, figsize=(9.4, 3.6))
     axes[0].semilogx(df["h_min"], df["J_conservative"], "o-", color=C1,
@@ -333,17 +334,25 @@ def run_mesh_convergence() -> dict:
     axes[1].set_title("Order of convergence")
     axes[1].legend(fontsize=8, loc="upper left")
     for ax in axes:
-        ax.set_xticks([0.007, 0.01, 0.02, 0.05, 0.08])
-        ax.set_xticklabels(["0.007", "0.01", "0.02", "0.05", "0.08"])
+        ax.set_xticks([0.0005, 0.001, 0.002, 0.01, 0.05, 0.08])
+        ax.set_xticklabels(["0.0005", "0.001", "0.002", "0.01", "0.05", "0.08"])
         ax.minorticks_off()
     save(fig, "fig10_mesh_convergence.png")
 
     df.to_csv(DATA / "mesh_convergence.csv", index=False)
+    coarse_row = df.loc[df["h_min"] == 0.050].iloc[0]
     return {"table": df.to_dict("records"), "J_richardson": float(j0),
             "J_default": default_j, "order": slope,
             "error_default_pct": float(abs(default_j - j0) / abs(j0) * 100.0),
+            "h_default": float(PNJunction.h_min),
+            "nodes_default": int(df.loc[df["h_min"] == PNJunction.h_min,
+                                      "nodes"].iloc[0]),
+            "nodes_coarse": int(coarse_row["nodes"]),
+            "error_coarse_pct": float(abs(coarse_row["J_conservative"] - j0)
+                                      / abs(j0) * 100.0),
             "flat_default": float(
-                df.loc[df["h_min"] == 0.050, "flat_conservative_pct"].iloc[0]),
+                df.loc[df["h_min"] == PNJunction.h_min,
+                       "flat_conservative_pct"].iloc[0]),
             "flat_fine": float(df["flat_conservative_pct"].iloc[-1]),
             "flat_min": float(df["flat_conservative_pct"].min()),
             "flat_max": float(df["flat_conservative_pct"].max())}
@@ -453,11 +462,28 @@ def write_report(pn: dict, mos: dict) -> None:
     add("")
     ok = dop[dop["resolved"]]
     domain_nm = float(dop["domain_nm"].iloc[0])
-    add(f"The simulation box is {domain_nm / 1e3:.0f} $\\mu$m long and was sized for "
-        f"the $10^{{17}}$ cm$^{{-3}}$ device. Below that the depletion region "
-        f"approaches the box length, so $W$ is no longer resolvable and those rows "
-        f"are marked *n/a* rather than quoted as an error. Over the resolved range "
-        f"the built-in potential matches to within "
+    n_bad = len(dop) - len(ok)
+    if n_bad:
+        add(f"The simulation box is {domain_nm / 1e3:.0f} $\\mu$m long and was "
+            f"sized for the $10^{{17}}$ cm$^{{-3}}$ device. Below that the "
+            f"depletion region approaches the box length, so $W$ is no longer "
+            f"resolvable and those rows are marked *n/a* rather than quoted as "
+            f"an error. ")
+    else:
+        add(f"The simulation box is {domain_nm / 1e3:.0f} $\\mu$m long and was "
+            f"sized for the $10^{{17}}$ cm$^{{-3}}$ device; the widest case "
+            f"($10^{{{int(round(np.log10(dop['Na_cm3'].min())))}}}$ cm$^{{-3}}$, "
+            f"{dop['W_num_nm'].max():.0f} nm) still fits inside it with room to "
+            f"spare, so every row below is a measurement rather than a "
+            f"resolution limit.\n")
+    add(f"$W$ here is the **charge-equivalent** width, $Q_{{sc}}/(qN)$ — the "
+        f"quantity the abrupt-junction formula actually defines. The earlier "
+        f"full-width-at-half-maximum definition was fragile: it keys off the peak "
+        f"charge, and a boundary layer at the second node from a contact inflates "
+        f"that peak at some meshes, which made the two low-doping devices report "
+        f"the whole box and be dismissed as unresolvable. They are not; they "
+        f"agree to {dop['W_err_pct'].max():.1f} %.\n")
+    add(f"Over the resolved range the built-in potential matches to within "
         f"**{ok['Vbi_err_pct'].max():.1f} %** and the depletion width to within "
         f"**{ok['W_err_pct'].max():.1f} %**, and the width follows the "
         f"$1/\\sqrt{{N}}$ scaling of the analytical result — a solver that got the "
@@ -486,10 +512,11 @@ def write_report(pn: dict, mos: dict) -> None:
         "recombination residual that was set to zero, so it is conserved to "
         "round-off - the total current never leaves a band of "
         f"{pn['profile_flatness_conservative_pct']:.3f} % around its median. "
-        "The 9.9 % "
+        f"The {pn['profile_flatness_sg_pct']:.1f} % "
         "figure is the error of *re-computing* the current with a second, "
-        "slightly different discretisation, which is what the earlier version of "
-        "this study did; it made the solver look worse than it is. Both are "
+        "slightly different discretisation and then calling the gap a "
+        "conservation error - that measurement makes the solver look worse than "
+        "it is, because it is scoring a flux the solver never inverted. Both are "
         "reported because the gap between them is the honest discretisation "
         "uncertainty of the terminal current.\n")
     add("The individual components are *not* flat, and should not be: "
@@ -497,35 +524,47 @@ def write_report(pn: dict, mos: dict) -> None:
         "$J_n$ falls and $J_p$ rises across the junction. Only the sum is "
         "conserved.\n")
 
-    add("### 4.2 The current is not mesh-converged at the default resolution\n")
+    add("### 4.2 How fine does the junction mesh have to be?\n")
     add("| $h_{min}$ (junction) | nodes | $J$ at 0.4 V (A/m$^2$) | spread |")
     add("|---|---|---|---|")
     for row in mesh["table"]:
-        add(f"| {row['h_min']:.3f} | {row['nodes']} | "
+        add(f"| {row['h_min']:.4f} | {row['nodes']} | "
             f"{row['J_conservative']:.4f} | "
             f"{row['flat_conservative_pct']:.2f} % |")
     add("")
     add(f"First-order Richardson extrapolation over the two finest meshes gives "
         f"$J_\\infty$ = **{mesh['J_richardson']:.4f} A/m$^2$**. The default mesh "
-        f"reports {mesh['J_default']:.4f}, so the published absolute current "
-        f"carries a **{mesh['error_default_pct']:.1f} % discretisation error** - "
-        f"it is a converged-shape, unconverged-level result. A log-log fit of "
-        f"$|J-J_\\infty|$ against $h_{{min}}$ gives an observed order of "
-        f"**{mesh['order']:.2f}**, i.e. the scheme converges at the first order "
-        f"it is expected to (figure 10, right panel).\n")
+        f"($h_{{min}}$ = {mesh['h_default']:g}) reports "
+        f"{mesh['J_default']:.4f}, a **{mesh['error_default_pct']:.2f} %** "
+        f"discretisation error. A log-log fit of $|J-J_\\infty|$ against "
+        f"$h_{{min}}$ gives an observed order of **{mesh['order']:.2f}**, so the "
+        f"scheme converges at the first order it is expected to "
+        f"(figure 10, right panel).\n")
+    add(f"The mesh is graded, so this costs almost nothing: going from "
+        f"$h_{{min}}$ = 0.05 to {mesh['h_default']:g} adds "
+        f"{mesh['nodes_default'] - mesh['nodes_coarse']} nodes to a "
+        f"{mesh['nodes_coarse']}-node mesh, and the whole bias sweep still "
+        f"finishes in about a second. The first version of this solver used "
+        f"$h_{{min}}$ = 0.05, on the assumption that a handful of cells across "
+        f"the junction would be enough. Measured, that assumption was worth "
+        f"**{mesh['error_coarse_pct']:.1f} %** of the terminal current, on a "
+        f"mesh that was "
+        f"{100 * (mesh['nodes_default'] - mesh['nodes_coarse']) / mesh['nodes_default']:.0f} % "
+        f"smaller. The default is now the converged mesh, and "
+        f"0.05 is kept only as the coarse end of this sweep.\n")
     add(f"The conservation residual behaves completely differently: it stays "
         f"between {mesh['flat_min']:.2f} % and {mesh['flat_max']:.2f} % across "
         f"the entire sweep, with no trend. That is the signature of a property "
         f"of the scheme rather than of the resolution - which is exactly what "
         f"one wants from a conservative discretisation.\n")
-    add("What this means in practice: the **shape** of the characteristic and "
-        "the ideality factor are trustworthy - the slope is unchanged across the "
-        "whole mesh sweep - while the **absolute** current level is good to "
-        f"about {mesh['error_default_pct']:.0f} %. For a study whose purpose is "
-        "to show that a finite-volume drift-diffusion solve reproduces the "
-        "analytic depletion and diode results, that is the right trade-off; for "
-        "a TCAD-grade absolute current it is not, and the fix is to converge the "
-        "mesh rather than to change the scheme.\n")
+    add(f"What this means in practice: the **shape** of the characteristic and "
+        f"the ideality factor are trustworthy - the slope is unchanged across "
+        f"the whole mesh sweep - and with the converged default the **absolute** "
+        f"current level is now good to {mesh['error_default_pct']:.1f} % instead "
+        f"of {mesh['error_coarse_pct']:.1f} %. The remaining error is truncation "
+        f"at the junction, not a formulation problem, so the next factor of ten "
+        f"would cost another ~100 nodes for a tenth of a percent - a trade no "
+        f"longer worth making.\n")
 
     add("## 5. MOS electrostatics and the link to S1\n")
     add("| parameter | value |")

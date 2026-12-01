@@ -16,16 +16,16 @@ div J_p = -q R,     J_p = q mu_p p E - q D_p grad p
 * **Gummel** decoupling: nonlinear Poisson (Newton) then two linear continuity problems in the quasi-Fermi potentials
 * Shockley-Read-Hall recombination with $\tau_n=\tau_p=10$ ns
 * Dimensionless scaling by the Debye length, $V_T$ and the peak doping
-* 283 geometrically graded nodes, $L_D$ = 12.9 nm
+* 461 geometrically graded nodes, $L_D$ = 12.9 nm
 
 ## 2. Validation against analytical theory
 
 | quantity | analytical | simulation | error |
 |---|---|---|---|
 | built-in potential $V_{bi}$ (V) | 0.8334 | 0.8334 | 0.00 % |
-| depletion width at 0 V (nm) | 146.8 | 137.1 | 6.6 % |
-| ideality factor from I-V | 1.0 (diffusion) | 1.12 | - |
-| $J_s$ from I-V fit (A/m$^2$) | 1.51e-07 | 2.47e-06 | - |
+| depletion width at 0 V (nm) | 146.8 | 142.2 | 3.2 % |
+| ideality factor from I-V | 1.0 (diffusion) | 1.05 | - |
+| $J_s$ from I-V fit (A/m$^2$) | 1.51e-07 | 6.67e-07 | - |
 
 The built-in potential is reproduced to better than 0.1 %, which confirms the Poisson solve and the contact boundary conditions. The extracted ideality factor above 1 shows that SRH recombination in the space-charge region contributes alongside diffusion, as expected for $\tau$ = 10 ns.
 
@@ -33,14 +33,18 @@ The built-in potential is reproduced to better than 0.1 %, which confirms the Po
 
 | N (cm$^{-3}$) | $V_{bi}$ num (V) | $V_{bi}$ ana (V) | $W$ num (nm) | $W$ ana (nm) | $W$ error |
 |---|---|---|---|---|---|
-| 1e+15 | 0.632 | 0.595 | 5463.9 | 1240.8 | n/a (exceeds box) |
-| 1e+16 | 0.746 | 0.714 | 10000.0 | 429.8 | n/a (exceeds box) |
-| 1e+17 | 0.833 | 0.833 | 137.1 | 146.8 | 6.6 % |
-| 1e+18 | 0.952 | 0.952 | 45.7 | 49.6 | 7.9 % |
+| 1e+15 | 0.595 | 0.595 | 1185.5 | 1240.8 | 4.5 % |
+| 1e+16 | 0.714 | 0.714 | 413.9 | 429.8 | 3.7 % |
+| 1e+17 | 0.833 | 0.833 | 142.2 | 146.8 | 3.2 % |
+| 1e+18 | 0.952 | 0.952 | 48.3 | 49.6 | 2.8 % |
 
-The simulation box is 10 $\mu$m long and was sized for the $10^{17}$ cm$^{-3}$ device. Below that the depletion region approaches the box length, so $W$ is no longer resolvable and those rows are marked *n/a* rather than quoted as an error. Over the resolved range the built-in potential matches to within **0.0 %** and the depletion width to within **7.9 %**, and the width follows the $1/\sqrt{N}$ scaling of the analytical result — a solver that got the magnitude right but the scaling wrong would show a constant offset, not a constant ratio.
+The simulation box is 10 $\mu$m long and was sized for the $10^{17}$ cm$^{-3}$ device; the widest case ($10^{15}$ cm$^{-3}$, 1186 nm) still fits inside it with room to spare, so every row below is a measurement rather than a resolution limit.
 
-The current at 0.4 V falls by a factor of 455 over three decades of doping (1e15 to 1e18 cm$^{-3}$), i.e. roughly one decade per decade, consistent with $J_s \propto 1/N$.
+$W$ here is the **charge-equivalent** width, $Q_{sc}/(qN)$ — the quantity the abrupt-junction formula actually defines. The earlier full-width-at-half-maximum definition was fragile: it keys off the peak charge, and a boundary layer at the second node from a contact inflates that peak at some meshes, which made the two low-doping devices report the whole box and be dismissed as unresolvable. They are not; they agree to 4.5 %.
+
+Over the resolved range the built-in potential matches to within **0.0 %** and the depletion width to within **4.5 %**, and the width follows the $1/\sqrt{N}$ scaling of the analytical result — a solver that got the magnitude right but the scaling wrong would show a constant offset, not a constant ratio.
+
+The current at 0.4 V falls by a factor of 518 over three decades of doping (1e15 to 1e18 cm$^{-3}$), i.e. roughly one decade per decade, consistent with $J_s \propto 1/N$.
 
 ## 4. Numerical quality
 
@@ -48,30 +52,32 @@ Two things are being measured here, and the first one changed the headline numbe
 
 ### 4.1 Which flux you evaluate decides the residual
 
-The total current density is conserved to **0.1633 %** when it is evaluated with the flux of the operator that continuity was assembled with, and to **9.9 %** when it is re-derived with the Scharfetter-Gummel form on the nodal densities (figure 6). The two differ in level by **3.9 %** (1.676 vs 1.612 A/m$^2$ at 0.4 V).
+The total current density is conserved to **0.1631 %** when it is evaluated with the flux of the operator that continuity was assembled with, and to **5.5 %** when it is re-derived with the Scharfetter-Gummel form on the nodal densities (figure 6). The two differ in level by **2.1 %** (1.560 vs 1.527 A/m$^2$ at 0.4 V).
 
-The first figure is the one that means something: the conservative flux is, by construction, the quantity whose discrete divergence is the recombination residual that was set to zero, so it is conserved to round-off - the total current never leaves a band of 0.163 % around its median. The 9.9 % figure is the error of *re-computing* the current with a second, slightly different discretisation, which is what the earlier version of this study did; it made the solver look worse than it is. Both are reported because the gap between them is the honest discretisation uncertainty of the terminal current.
+The first figure is the one that means something: the conservative flux is, by construction, the quantity whose discrete divergence is the recombination residual that was set to zero, so it is conserved to round-off - the total current never leaves a band of 0.163 % around its median. The 5.5 % figure is the error of *re-computing* the current with a second, slightly different discretisation and then calling the gap a conservation error - that measurement makes the solver look worse than it is, because it is scoring a flux the solver never inverted. Both are reported because the gap between them is the honest discretisation uncertainty of the terminal current.
 
 The individual components are *not* flat, and should not be: electron current converts into hole current through recombination, so $J_n$ falls and $J_p$ rises across the junction. Only the sum is conserved.
 
-### 4.2 The current is not mesh-converged at the default resolution
+### 4.2 How fine does the junction mesh have to be?
 
 | $h_{min}$ (junction) | nodes | $J$ at 0.4 V (A/m$^2$) | spread |
 |---|---|---|---|
-| 0.080 | 261 | 1.7478 | 0.19 % |
-| 0.050 | 283 | 1.6763 | 0.16 % |
-| 0.040 | 293 | 1.6526 | 0.17 % |
-| 0.030 | 307 | 1.6289 | 0.17 % |
-| 0.020 | 325 | 1.6054 | 0.21 % |
-| 0.015 | 337 | 1.5936 | 0.21 % |
-| 0.010 | 357 | 1.5821 | 0.20 % |
-| 0.007 | 373 | 1.5743 | 0.16 % |
+| 0.0800 | 261 | 1.7478 | 0.19 % |
+| 0.0500 | 283 | 1.6763 | 0.16 % |
+| 0.0200 | 325 | 1.6054 | 0.21 % |
+| 0.0100 | 357 | 1.5821 | 0.20 % |
+| 0.0040 | 397 | 1.5673 | 0.19 % |
+| 0.0020 | 429 | 1.5623 | 0.14 % |
+| 0.0010 | 461 | 1.5598 | 0.16 % |
+| 0.0005 | 493 | 1.5588 | 0.12 % |
 
-First-order Richardson extrapolation over the two finest meshes gives $J_\infty$ = **1.5559 A/m$^2$**. The default mesh reports 1.6763, so the published absolute current carries a **7.7 % discretisation error** - it is a converged-shape, unconverged-level result. A log-log fit of $|J-J_\infty|$ against $h_{min}$ gives an observed order of **0.96**, i.e. the scheme converges at the first order it is expected to (figure 10, right panel).
+First-order Richardson extrapolation over the two finest meshes gives $J_\infty$ = **1.5578 A/m$^2$**. The default mesh ($h_{min}$ = 0.001) reports 1.5598, a **0.13 %** discretisation error. A log-log fit of $|J-J_\infty|$ against $h_{min}$ gives an observed order of **1.04**, so the scheme converges at the first order it is expected to (figure 10, right panel).
 
-The conservation residual behaves completely differently: it stays between 0.16 % and 0.21 % across the entire sweep, with no trend. That is the signature of a property of the scheme rather than of the resolution - which is exactly what one wants from a conservative discretisation.
+The mesh is graded, so this costs almost nothing: going from $h_{min}$ = 0.05 to 0.001 adds 178 nodes to a 283-node mesh, and the whole bias sweep still finishes in about a second. The first version of this solver used $h_{min}$ = 0.05, on the assumption that a handful of cells across the junction would be enough. Measured, that assumption was worth **7.6 %** of the terminal current, on a mesh that was 39 % smaller. The default is now the converged mesh, and 0.05 is kept only as the coarse end of this sweep.
 
-What this means in practice: the **shape** of the characteristic and the ideality factor are trustworthy - the slope is unchanged across the whole mesh sweep - while the **absolute** current level is good to about 8 %. For a study whose purpose is to show that a finite-volume drift-diffusion solve reproduces the analytic depletion and diode results, that is the right trade-off; for a TCAD-grade absolute current it is not, and the fix is to converge the mesh rather than to change the scheme.
+The conservation residual behaves completely differently: it stays between 0.12 % and 0.21 % across the entire sweep, with no trend. That is the signature of a property of the scheme rather than of the resolution - which is exactly what one wants from a conservative discretisation.
+
+What this means in practice: the **shape** of the characteristic and the ideality factor are trustworthy - the slope is unchanged across the whole mesh sweep - and with the converged default the **absolute** current level is now good to 0.1 % instead of 7.6 %. The remaining error is truncation at the junction, not a formulation problem, so the next factor of ten would cost another ~100 nodes for a tenth of a percent - a trade no longer worth making.
 
 ## 5. MOS electrostatics and the link to S1
 

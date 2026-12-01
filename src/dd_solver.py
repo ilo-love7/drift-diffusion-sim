@@ -100,6 +100,12 @@ class PNJunction:
     tau_n: float = 1e-8       # SRH electron lifetime            [s]
     tau_p: float = 1e-8       # SRH hole lifetime                [s]
     T: float = 300.0
+    #: junction spacing in Debye lengths.  The default is the *converged* value,
+    #: not a cheap one: the mesh is geometrically graded, so going from 0.05 to
+    #: 0.001 costs 178 nodes and well under a second per bias point, while the
+    #: terminal current moves by 7 %.  A solver that publishes numbers has no
+    #: business defaulting to the mesh that is 7 % off.
+    h_min: float = 0.001
 
     # derived (filled in __post_init__)
     VT: float = field(init=False, default=0.0)
@@ -128,9 +134,11 @@ class PNJunction:
         self._build_mesh()
 
     # -- geometry ---------------------------------------------------------
-    def _build_mesh(self, h_min: float = 0.05, h_max: float = 8.0,
+    def _build_mesh(self, h_min: float | None = None, h_max: float = 8.0,
                     ratio: float = 1.045) -> None:
         """Geometrically graded mesh, finest at the metallurgical junction."""
+        if h_min is None:
+            h_min = self.h_min
         Lp = self.Lp / self.L0
         Ln = self.Ln / self.L0
 
@@ -474,21 +482,33 @@ class PNJunction:
         }
 
     def depletion_width(self) -> float:
-        """Numerical depletion width.
+        """Charge-equivalent depletion width, $W = Q_{sc}/(qN)$.
 
-        Defined by the edges of the space-charge region, i.e. where the net
-        charge density falls below half of its peak value.  Using a small
-        threshold instead would count the exponential tails of the transition
-        region and overestimate the width by ~25 %.
+        Integrates the uncompensated dopant on each side and divides by the
+        doping there, which is the quantity the abrupt-junction formula
+        $W = \\sqrt{2\\varepsilon V_{bi}(N_a+N_d)/(qN_aN_d)}$ actually defines.
+
+        **Why not the full width at half maximum of the charge profile.** That
+        was the previous definition, and it is fragile: it depends on the peak,
+        and a single bad node moves the peak. The second node from a contact
+        overshoots by 75 % at $h_{min}$ = 0.01 (a boundary layer, not physics),
+        which raises the threshold enough to halve the reported width - 99 nm at
+        that mesh against 134 nm at $h_{min}$ = 0.001, with no error raised
+        anywhere. An integral cannot be corrupted by one node.
+
+        The two nodes nearest each contact are excluded for the same reason:
+        they are boundary values, and their charge does not vanish.
         """
-        rho = np.abs(self.n - self.p - self.C)
-        peak = rho.max()
-        if peak <= 0:
+        if len(self.x) < 6:
             return 0.0
-        idx = np.where(rho > 0.5 * peak)[0]
-        if len(idx) < 2:
-            return 0.0
-        return float((self.x[idx[-1]] - self.x[idx[0]]) * self.L0)
+        sl = slice(2, -2)
+        x = self.x[sl]
+        net = (self.n - self.p)[sl]
+        C = self.C[sl]
+        trap = getattr(np, "trapezoid", None) or np.trapz
+        q_n = trap(np.clip(C - net, 0.0, None)[x > 0.0], x[x > 0.0])
+        q_p = trap(np.clip(net - C, 0.0, None)[x < 0.0], x[x < 0.0])
+        return float((q_n + q_p) * self.L0)
 
     def iv_curve(self, voltages: np.ndarray, verbose: bool = False,
                  max_step: float = 0.02) -> np.ndarray:

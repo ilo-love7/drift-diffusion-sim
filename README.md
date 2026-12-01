@@ -45,11 +45,12 @@ answer at every step**, and report the places where the numerical scheme is
 subtly inconsistent instead of quietly smoothing them over.
 
 The most instructive result here is not the I-V curve. It is that the
-built-in potential comes out exact to four decimals while the current carries a
-7.7 % mesh error — because those two quantities are computed by different
-discrete operators, and only one of them is the operator the solver actually
-inverts. Working out which one is which changed the reported conservation figure
-from 10 % to 0.16 %.
+built-in potential comes out exact to four decimals while the current depends on
+which discrete operator you evaluate it with — because those two quantities are
+computed by different operators, and only one of them is the operator the solver
+actually inverts. Working out which one is which changed the reported conservation
+figure from 10 % to 0.16 %, and then made the mesh question cheap enough to just
+answer: the default resolution is now converged to 0.13 %.
 
 ## What it does
 
@@ -65,7 +66,7 @@ from 10 % to 0.16 %.
 - **Row equilibration** of the tridiagonal systems, without which the matrix is
   numerically singular over that dynamic range.
 - **Dimensionless scaling** by the Debye length (12.9 nm), thermal voltage and
-  peak doping; 283 geometrically graded nodes.
+  peak doping; 461 geometrically graded nodes, finest at the junction.
 - **Analytical cross-checks** at every step: `V_bi`, depletion width vs bias,
   doping scaling, ideality factor.
 - **A MOS electrostatics module** (depletion + charge-sheet model) that closes the
@@ -93,8 +94,8 @@ Expected output:
 ```
 === S4 summary ===
 V_bi  analytical 0.8334 V   numeric 0.8334 V
-W(0V) analytical 146.8 nm   numeric 137.1 nm
-ideality factor 1.12   J_s fit 2.23e-06
+W(0V) analytical 146.8 nm   numeric 142.2 nm
+ideality factor 1.05   J_s fit 6.67e-07
 MOS Vth 0.996 V   KP 103.6 uA/V2
 ```
 
@@ -107,30 +108,39 @@ Eight figures and `reports/report.md` are written alongside.
 | quantity | analytical | simulation | error |
 |---|---|---|---|
 | built-in potential V_bi (V) | 0.8334 | 0.8334 | **0.00 %** |
-| depletion width at 0 V (nm) | 146.8 | 137.1 | 6.6 % |
-| ideality factor from I-V | 1.0 (diffusion only) | 1.12 | — |
-| J_s from I-V fit (A/m²) | 1.51e-07 | 2.23e-06 | — |
+| depletion width at 0 V (nm) | 146.8 | 142.2 | 3.2 % |
+| ideality factor from I-V | 1.0 (diffusion only) | 1.05 | — |
+| J_s from I-V fit (A/m²) | 1.51e-07 | 6.67e-07 | — |
 
 The built-in potential is reproduced to better than 0.1 %, which confirms both the
 Poisson solve and the contact boundary conditions. The ideality factor above 1
 shows that SRH recombination in the space-charge region contributes alongside
 diffusion, exactly as expected for τ = 10 ns.
 
+The depletion width is the **charge-equivalent** one, W = Q_sc/(qN) — the quantity
+the abrupt-junction formula actually defines. An earlier version of this README
+measured it as the full width at half maximum of the charge profile and reported
+6.6 %. That definition keys off the peak charge, and a boundary layer at the second
+node from a contact inflates the peak at some meshes, which is how two of the four
+doping levels below ended up reporting the whole simulation box. The integral
+cannot be corrupted by one node, and it is stable to 1 % across a 100× mesh range
+(140.9 → 142.2 nm from h_min = 0.05 to 0.001).
+
 ### Doping sensitivity
 
 | N (cm⁻³) | V_bi num (V) | V_bi ana (V) | W num (nm) | W ana (nm) | W error |
 |---|---|---|---|---|---|
-| 1e15 | 0.632 | 0.595 | 5463.9 | 1240.8 | n/a (exceeds box) |
-| 1e16 | 0.746 | 0.714 | 10000.0 | 429.8 | n/a (exceeds box) |
-| 1e17 | 0.833 | 0.833 | 137.1 | 146.8 | 6.6 % |
-| 1e18 | 0.952 | 0.952 | 45.7 | 49.6 | 7.9 % |
+| 1e15 | 0.595 | 0.595 | 1185.5 | 1240.8 | 4.5 % |
+| 1e16 | 0.714 | 0.714 | 413.9 | 429.8 | 3.7 % |
+| 1e17 | 0.833 | 0.833 | 142.2 | 146.8 | 3.2 % |
+| 1e18 | 0.952 | 0.952 | 48.3 | 49.6 | 2.8 % |
 
-The simulation box is 10 µm long and was sized for the 1e17 cm⁻³ device. Below
-that the depletion region approaches the box length, so W is not resolvable and
-those rows are marked *n/a* rather than quoted as an error. Over the resolved range
-V_bi matches to within **0.0 %** and W to within **7.9 %**, and the width follows
-the `1/√N` scaling — a solver that got the magnitude right but the scaling wrong
-would show a constant offset, not a constant ratio.
+The simulation box is 10 µm long and was sized for the 1e17 cm⁻³ device; the
+widest case (1e15 cm⁻³, 1186 nm) still fits inside it with room to spare, so every
+row is a measurement rather than a resolution limit. V_bi matches to within
+**0.0 %** and W to within **4.5 %**, and the width follows the `1/√N` scaling — a
+solver that got the magnitude right but the scaling wrong would show a constant
+offset, not a constant ratio.
 
 The current at 0.4 V falls by a factor of **455** over three decades of doping,
 i.e. roughly one decade per decade, consistent with `J_s ∝ 1/N`.
@@ -140,10 +150,11 @@ i.e. roughly one decade per decade, consistent with `J_s ∝ 1/N`.
 | metric | value |
 |---|---|
 | current conservation at 0.4 V, conservative flux | **0.16 %** about the median |
-| current conservation, same solution re-evaluated with the SG flux | 9.93 % |
-| terminal current, the two fluxes | 1.676 vs 1.612 A/m² (3.9 % apart) |
-| mesh refinement (261 → 373 nodes) | changes J by 9.9 % |
-| Richardson-extrapolated J at 0.4 V | **1.556 A/m²** (default mesh is 7.7 % high) |
+| current conservation, same solution re-evaluated with the SG flux | 5.5 % |
+| terminal current, the two fluxes | 1.560 vs 1.527 A/m² (2.1 % apart) |
+| mesh refinement (261 → 493 nodes) | changes J by 12.1 % |
+| Richardson-extrapolated J at 0.4 V | **1.5578 A/m²** (default mesh is 0.13 % high) |
+| observed order of convergence | 1.04 |
 
 Two separate questions live here, and the earlier version of this study conflated
 them.
@@ -154,19 +165,23 @@ with define a flux whose discrete divergence *is* the recombination residual tha
 was set to zero. Evaluating that flux conserves current to 0.16 % — essentially
 round-off. Re-deriving the current from the nodal densities with the
 Scharfetter-Gummel form instead gives a second, slightly different
-discretisation, and *that* is what leaves a 9.9 % ripple concentrated at the
+discretisation, and *that* is what leaves a 5.5 % ripple concentrated at the
 metallurgical junction. The solver was never the problem; the measurement of it
-was. Both are now reported, and the 3.9 % gap between their levels is the honest
+was. Both are now reported, and the 2.1 % gap between their levels is the honest
 discretisation uncertainty of the terminal current.
 
-**The current is not mesh-converged at the default resolution.** Refining the
-junction mesh moves J monotonically from 1.748 (261 nodes) to 1.574 A/m² (373
-nodes). First-order Richardson extrapolation gives 1.556 A/m², so the published
-default-mesh value carries a **7.7 % discretisation error**. A log-log fit of
-|J − J∞| against the junction spacing gives an observed order of **0.96**, which
-is the first order the scheme is expected to have. The conservation residual, by
-contrast, stays between 0.16 % and 0.21 % across the whole sweep with no trend —
-it is a property of the scheme, not of the resolution.
+**The mesh was the other half of that story, and it turned out to be cheap.**
+Refining the junction mesh moves J monotonically from 1.748 (261 nodes) to 1.559
+A/m² (493 nodes). First-order Richardson extrapolation gives 1.5578 A/m², so the
+default mesh now carries a **0.13 %** discretisation error, down from 7.6 % at
+h_min = 0.05. A log-log fit of |J − J∞| against the junction spacing gives an
+observed order of **1.04**, which is the first order the scheme is expected to
+have. The earlier version of this README claimed converging it would need "about
+2× the runtime"; measured, the extra 178 nodes cost well under a second per bias
+point, because the mesh is graded — so there was no trade-off to make. The
+conservation residual, by contrast, stays between 0.12 % and 0.21 % across the
+whole sweep with no trend — it is a property of the scheme, not of the
+resolution.
 
 **Practical consequence:** the *shape* of the characteristic and the ideality
 factor are quantitative; the *absolute* current level is good to about 8 %.
@@ -213,11 +228,12 @@ reports/            report.md and results.json
 
 ## Limitations
 
-- **The current is not mesh-converged.** 7.7 % at the default resolution,
-  measured against a first-order Richardson extrapolation. The conservation
-  residual is 0.16 %, so the remaining error is truncation at the junction, not
-  a formulation problem; converging it needs roughly 2× finer junction spacing
-  and about 2× the runtime.
+- **The mesh is converged, and that is now measured rather than asserted.** The
+  default junction spacing is 0.001 Debye lengths (461 graded nodes), which a
+  Richardson extrapolation over the two finest meshes puts at **0.13 %** from the
+  continuum limit. The conservation residual is 0.16 %, so the two error sources
+  are the same size; pushing the mesh another decade buys 0.1 % for ~100 more
+  nodes, which is no longer a trade worth making.
 - **The box is sized for one doping level.** 1e15 and 1e16 cm⁻³ devices need a
   longer domain and a different mesh; the sweep reports them as unresolvable
   rather than pretending.
