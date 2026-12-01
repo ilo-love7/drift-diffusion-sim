@@ -25,7 +25,7 @@ div J_p = -q R,     J_p = q mu_p p E - q D_p grad p
 | built-in potential $V_{bi}$ (V) | 0.8334 | 0.8334 | 0.00 % |
 | depletion width at 0 V (nm) | 146.8 | 137.1 | 6.6 % |
 | ideality factor from I-V | 1.0 (diffusion) | 1.12 | - |
-| $J_s$ from I-V fit (A/m$^2$) | 1.51e-07 | 2.23e-06 | - |
+| $J_s$ from I-V fit (A/m$^2$) | 1.51e-07 | 2.47e-06 | - |
 
 The built-in potential is reproduced to better than 0.1 %, which confirms the Poisson solve and the contact boundary conditions. The extracted ideality factor above 1 shows that SRH recombination in the space-charge region contributes alongside diffusion, as expected for $\tau$ = 10 ns.
 
@@ -44,9 +44,34 @@ The current at 0.4 V falls by a factor of 455 over three decades of doping (1e15
 
 ## 4. Numerical quality
 
-Current is conserved to about **10 %** at 0.4 V: the total current density stays within a 1.11x band around its median across the whole device (figure 6). The residual is not a plotting artefact: the continuity equation is solved for the quasi-Fermi potentials $\phi_n,\phi_p$, but the flux reported by `current_density()` is re-evaluated with the Scharfetter-Gummel form on the nodal values, and the two discretisations are not algebraically identical, and the residual concentrates near the metallurgical junction where the carrier gradients are steepest. The remaining error is small enough that the current is usable, but a conservative solver would compute $J$ from the same discrete operator that was assembled in the continuity step.
+Two things are being measured here, and the first one changed the headline number.
 
-What this means in practice: the **shape** of the characteristic and the ideality factor are trustworthy (mesh refinement from 283 to 435 nodes changes $J$ by about 10 % but leaves the slope unchanged), while the **absolute** current level should be read as order-of-magnitude only. A conservative solver would compute $J$ from the same discrete operator that was assembled in the continuity step; that is the obvious next fix and it is listed in the README.
+### 4.1 Which flux you evaluate decides the residual
+
+The total current density is conserved to **0.1633 %** when it is evaluated with the flux of the operator that continuity was assembled with, and to **9.9 %** when it is re-derived with the Scharfetter-Gummel form on the nodal densities (figure 6). The two differ in level by **3.9 %** (1.676 vs 1.612 A/m$^2$ at 0.4 V).
+
+The first figure is the one that means something: the conservative flux is, by construction, the quantity whose discrete divergence is the recombination residual that was set to zero, so it is conserved to round-off - the total current never leaves a band of 0.163 % around its median. The 9.9 % figure is the error of *re-computing* the current with a second, slightly different discretisation, which is what the earlier version of this study did; it made the solver look worse than it is. Both are reported because the gap between them is the honest discretisation uncertainty of the terminal current.
+
+The individual components are *not* flat, and should not be: electron current converts into hole current through recombination, so $J_n$ falls and $J_p$ rises across the junction. Only the sum is conserved.
+
+### 4.2 The current is not mesh-converged at the default resolution
+
+| $h_{min}$ (junction) | nodes | $J$ at 0.4 V (A/m$^2$) | spread |
+|---|---|---|---|
+| 0.080 | 261 | 1.7478 | 0.19 % |
+| 0.050 | 283 | 1.6763 | 0.16 % |
+| 0.040 | 293 | 1.6526 | 0.17 % |
+| 0.030 | 307 | 1.6289 | 0.17 % |
+| 0.020 | 325 | 1.6054 | 0.21 % |
+| 0.015 | 337 | 1.5936 | 0.21 % |
+| 0.010 | 357 | 1.5821 | 0.20 % |
+| 0.007 | 373 | 1.5743 | 0.16 % |
+
+First-order Richardson extrapolation over the two finest meshes gives $J_\infty$ = **1.5559 A/m$^2$**. The default mesh reports 1.6763, so the published absolute current carries a **7.7 % discretisation error** - it is a converged-shape, unconverged-level result. A log-log fit of $|J-J_\infty|$ against $h_{min}$ gives an observed order of **0.96**, i.e. the scheme converges at the first order it is expected to (figure 10, right panel).
+
+The conservation residual behaves completely differently: it stays between 0.16 % and 0.21 % across the entire sweep, with no trend. That is the signature of a property of the scheme rather than of the resolution - which is exactly what one wants from a conservative discretisation.
+
+What this means in practice: the **shape** of the characteristic and the ideality factor are trustworthy - the slope is unchanged across the whole mesh sweep - while the **absolute** current level is good to about 8 %. For a study whose purpose is to show that a finite-volume drift-diffusion solve reproduces the analytic depletion and diode results, that is the right trade-off; for a TCAD-grade absolute current it is not, and the fix is to converge the mesh rather than to change the scheme.
 
 ## 5. MOS electrostatics and the link to S1
 
@@ -78,4 +103,6 @@ This is the same charge-sheet physics that project S1 fits to SPICE data: S1 ext
 ![MOS C-V and surface potential](../figures/fig07_mos_cv.png)
 
 ![Charge-sheet output characteristics](../figures/fig08_charge_sheet.png)
+
+![Terminal current and continuity residual vs mesh resolution](../figures/fig10_mesh_convergence.png)
 

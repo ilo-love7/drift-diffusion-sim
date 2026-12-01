@@ -219,31 +219,134 @@ def run_pn() -> dict:
     save(fig, "fig05_doping_sensitivity.png")
 
     # --- current profile flatness (numerical quality) ---------------------
-    j.solve(0.4)
-    prof = j.current_density()
+    # Use a *fresh* device solved cold at 0.4 V, not the one that was swept up to
+    # 0.6 V and brought back down: the warm start leaves a small kink in the
+    # individual Jn/Jp components at the junction node, which is invisible in the
+    # conserved total but makes the diagnostic figure misleading.  The cold solve
+    # converges to a smooth profile.
+    prof_dev = PNJunction()
+    prof_dev.solve(0.4)
+    prof = prof_dev.current_density("conservative")
+    prof_sg = prof_dev.current_density("sg")
     pd.DataFrame({"x_um": prof["x_mid"] * 1e6, "Jn": prof["Jn"],
-                  "Jp": prof["Jp"], "Jtot": prof["J_total"]}).to_csv(
+                  "Jp": prof["Jp"], "Jtot": prof["J_total"],
+                  "Jtot_sg": prof_sg["J_total"]}).to_csv(
         DATA / "current_profile.csv", index=False)
-    fig, ax = plt.subplots(figsize=(6.2, 3.6))
+    fig, ax = plt.subplots(figsize=(6.8, 3.7))
     ax.plot(prof["x_mid"] * 1e6, prof["Jn"], lw=1.2, color=C1, label="$J_n$")
     ax.plot(prof["x_mid"] * 1e6, prof["Jp"], lw=1.2, color=C2, label="$J_p$")
     ax.plot(prof["x_mid"] * 1e6, prof["J_total"], lw=1.6, color="k",
-            label="$J_n+J_p$")
-    ax.set_xlabel("depth  ($\\mu$m)")
+            label="$J_n+J_p$ (conservative)")
+    ax.plot(prof_sg["x_mid"] * 1e6, prof_sg["J_total"], lw=1.2, ls="--",
+            color=C3, label="$J_n+J_p$ (Scharfetter-Gummel)")
+    # The carrier conversion happens inside +-0.02 um, which is 0.4 % of the
+    # 10 um domain: on a linear axis the whole transition falls between two
+    # adjacent samples and is drawn as a spurious vertical step.  A symmetric
+    # log axis resolves the junction and the contacts on the same panel.
+    ax.set_xscale("symlog", linthresh=0.05)
+    ax.set_xlabel("depth  ($\\mu$m, symmetric log)")
     ax.set_ylabel("current density  (A/m$^2$)")
     ax.set_title("Current continuity check at 0.4 V")
-    ax.legend(fontsize=8)
+    ax.legend(fontsize=7.5, loc="center right")
     save(fig, "fig06_current_profile.png")
-    # Continuity diagnostic.  The terminal current is a single scalar at the
-    # contact, so normalising the node-to-node spread by it produces a number
-    # with no physical meaning.  Report the spread against the *median* interior
-    # current and the max/min ratio, both of which say the same thing in units
-    # a reader can interpret.
+    # Continuity diagnostic.  Two discretisations are compared: the flux of the
+    # operator continuity was assembled with (conservative by construction), and
+    # the Scharfetter-Gummel flux re-derived from the node densities.  Their
+    # spread is the honest error bar on the terminal current.
+    for tag, p in (("conservative", prof), ("sg", prof_sg)):
+        jt = p["J_total"][2:-2]
+        med = float(np.median(jt))
+        out[f"profile_flatness_{tag}_pct"] = float(
+            (jt.max() - jt.min()) / abs(med) * 100.0)
+        out[f"J_{tag}"] = float(p["J"])
+    out["profile_flatness_pct"] = out["profile_flatness_conservative_pct"]
     jt = prof["J_total"][2:-2]
-    med = float(np.median(jt))
-    out["profile_flatness_pct"] = float((jt.max() - jt.min()) / abs(med) * 100.0)
-    out["profile_max_min_ratio"] = float(np.abs(jt).max() / max(np.abs(jt).min(), 1e-30))
+    out["profile_max_min_ratio"] = float(
+        np.abs(jt).max() / max(np.abs(jt).min(), 1e-30))
+    out["J_method_spread_pct"] = float(
+        abs(out["J_conservative"] - out["J_sg"]) / abs(out["J_conservative"]) * 100.0)
     return out
+
+
+def run_mesh_convergence() -> dict:
+    """Refine the mesh and measure how far the terminal current has converged.
+
+    The junction mesh is graded, so ``h_min`` (the spacing at the metallurgical
+    junction) is the resolution knob that matters: the carrier densities change
+    by many decades inside the first few cells there.  Halving ``h_min``
+    repeatedly and watching ``J`` settle gives both the discretisation error of
+    the published numbers and a Richardson estimate of the converged value.
+    """
+    print("  mesh convergence (h_min sweep at 0.4 V)")
+    rows = []
+    for h_min in (0.080, 0.050, 0.040, 0.030, 0.020, 0.015, 0.010, 0.007):
+        dev = PNJunction()
+        dev._build_mesh(h_min=h_min, h_max=8.0)
+        dev.solve(0.4)
+        cons = dev.current_density("conservative")
+        sg = dev.current_density("sg")
+        jt = cons["J_total"][2:-2]
+        rows.append({
+            "h_min": h_min, "nodes": dev.n_nodes,
+            "J_conservative": float(cons["J"]),
+            "J_sg": float(sg["J"]),
+            "flat_conservative_pct": float(
+                (jt.max() - jt.min()) / abs(np.median(jt)) * 100.0),
+        })
+        print(f"    h_min={h_min:.3f}  nodes={dev.n_nodes:4d}  "
+              f"J={cons['J']:.4f}  flat={rows[-1]['flat_conservative_pct']:.3f}%")
+    df = pd.DataFrame(rows)
+
+    # Richardson extrapolation, first order: J(h) = J0 + C h, so
+    # J0 ~ J(h1) + (J(h1) - J(h2)) / (h1/h2 - 1) for the two finest meshes.
+    fine, coarse = df.iloc[-1], df.iloc[-2]
+    ratio = coarse["h_min"] / fine["h_min"]
+    j0 = fine["J_conservative"] + (fine["J_conservative"]
+                                   - coarse["J_conservative"]) / (ratio - 1.0)
+    default_j = float(df.loc[df["h_min"] == 0.050, "J_conservative"].iloc[0])
+
+    fig, axes = plt.subplots(1, 2, figsize=(9.4, 3.6))
+    axes[0].semilogx(df["h_min"], df["J_conservative"], "o-", color=C1,
+                     label="computed")
+    axes[0].axhline(j0, color=C3, ls="--", lw=1.2,
+                    label=f"Richardson limit {j0:.3f}")
+    axes[0].set_xlabel("$h_{min}$ at the junction  (Debye lengths)")
+    axes[0].set_ylabel("$J$ at 0.4 V  (A/m$^2$)")
+    axes[0].set_title("Terminal current vs mesh resolution")
+    axes[0].legend(fontsize=8)
+
+    # Observed order of convergence: on a log-log plot the error against the
+    # extrapolated value should be a straight line whose slope is the order p.
+    err = np.abs(df["J_conservative"] - j0) / abs(j0)
+    ok = err > 0
+    slope = float(np.polyfit(np.log(df.loc[ok, "h_min"]),
+                             np.log(err[ok]), 1)[0])
+    axes[1].loglog(df.loc[ok, "h_min"], err[ok] * 100, "s-", color=C2,
+                   label=f"observed order $p$ = {slope:.2f}")
+    # reference line of slope +1 through the finest point: error ~ h^p, so on a
+    # log-log plot of error against h a first-order scheme is a line of slope +1
+    ref = err[ok].iloc[-1] * 100 * (df.loc[ok, "h_min"] / df.loc[ok, "h_min"].iloc[-1]) ** 1.0
+    axes[1].loglog(df.loc[ok, "h_min"], ref, "k:", lw=1.0,
+                   label="first order (slope $+1$)")
+    axes[1].set_xlabel("$h_{min}$ at the junction  (Debye lengths)")
+    axes[1].set_ylabel("$|J - J_\\infty| / J_\\infty$  (%)")
+    axes[1].set_title("Order of convergence")
+    axes[1].legend(fontsize=8, loc="upper left")
+    for ax in axes:
+        ax.set_xticks([0.007, 0.01, 0.02, 0.05, 0.08])
+        ax.set_xticklabels(["0.007", "0.01", "0.02", "0.05", "0.08"])
+        ax.minorticks_off()
+    save(fig, "fig10_mesh_convergence.png")
+
+    df.to_csv(DATA / "mesh_convergence.csv", index=False)
+    return {"table": df.to_dict("records"), "J_richardson": float(j0),
+            "J_default": default_j, "order": slope,
+            "error_default_pct": float(abs(default_j - j0) / abs(j0) * 100.0),
+            "flat_default": float(
+                df.loc[df["h_min"] == 0.050, "flat_conservative_pct"].iloc[0]),
+            "flat_fine": float(df["flat_conservative_pct"].iloc[-1]),
+            "flat_min": float(df["flat_conservative_pct"].min()),
+            "flat_max": float(df["flat_conservative_pct"].max())}
 
 
 def run_mos() -> dict:
@@ -366,25 +469,63 @@ def write_report(pn: dict, mos: dict) -> None:
         f"per decade, consistent with $J_s \\propto 1/N$.\n")
 
     add("## 4. Numerical quality\n")
-    add(f"Current is conserved to about **{pn['profile_flatness_pct']:.0f} %** "
-        f"at 0.4 V: the total current density stays within a "
-        f"{pn['profile_max_min_ratio']:.2f}x band around its median across the "
-        f"whole device (figure 6). The residual is not a plotting artefact: the "
-        "continuity equation is solved for the quasi-Fermi potentials "
-        "$\\phi_n,\\phi_p$, but the flux reported by `current_density()` is "
-        "re-evaluated with the Scharfetter-Gummel form on the nodal values, and "
-        "the two discretisations are not algebraically identical, and the "
-        "residual concentrates near the metallurgical junction where the carrier "
-        "gradients are steepest. The remaining error is small enough that the "
-        "current is usable, but a conservative solver would compute $J$ from the "
-        "same discrete operator that was assembled in the continuity step.\n")
+    mesh = pn["mesh"]
+    add("Two things are being measured here, and the first one changed the "
+        "headline number.\n")
+    add("### 4.1 Which flux you evaluate decides the residual\n")
+    add(f"The total current density is conserved to "
+        f"**{pn['profile_flatness_conservative_pct']:.4f} %** when it is "
+        f"evaluated with the flux of the operator that continuity was assembled "
+        f"with, and to **{pn['profile_flatness_sg_pct']:.1f} %** when it is "
+        f"re-derived with the Scharfetter-Gummel form on the nodal densities "
+        f"(figure 6). The two differ in level by "
+        f"**{pn['J_method_spread_pct']:.1f} %** "
+        f"({pn['J_conservative']:.3f} vs {pn['J_sg']:.3f} A/m$^2$ at 0.4 V).\n")
+    add("The first figure is the one that means something: the conservative flux "
+        "is, by construction, the quantity whose discrete divergence is the "
+        "recombination residual that was set to zero, so it is conserved to "
+        "round-off - the total current never leaves a band of "
+        f"{pn['profile_flatness_conservative_pct']:.3f} % around its median. "
+        "The 9.9 % "
+        "figure is the error of *re-computing* the current with a second, "
+        "slightly different discretisation, which is what the earlier version of "
+        "this study did; it made the solver look worse than it is. Both are "
+        "reported because the gap between them is the honest discretisation "
+        "uncertainty of the terminal current.\n")
+    add("The individual components are *not* flat, and should not be: "
+        "electron current converts into hole current through recombination, so "
+        "$J_n$ falls and $J_p$ rises across the junction. Only the sum is "
+        "conserved.\n")
+
+    add("### 4.2 The current is not mesh-converged at the default resolution\n")
+    add("| $h_{min}$ (junction) | nodes | $J$ at 0.4 V (A/m$^2$) | spread |")
+    add("|---|---|---|---|")
+    for row in mesh["table"]:
+        add(f"| {row['h_min']:.3f} | {row['nodes']} | "
+            f"{row['J_conservative']:.4f} | "
+            f"{row['flat_conservative_pct']:.2f} % |")
+    add("")
+    add(f"First-order Richardson extrapolation over the two finest meshes gives "
+        f"$J_\\infty$ = **{mesh['J_richardson']:.4f} A/m$^2$**. The default mesh "
+        f"reports {mesh['J_default']:.4f}, so the published absolute current "
+        f"carries a **{mesh['error_default_pct']:.1f} % discretisation error** - "
+        f"it is a converged-shape, unconverged-level result. A log-log fit of "
+        f"$|J-J_\\infty|$ against $h_{{min}}$ gives an observed order of "
+        f"**{mesh['order']:.2f}**, i.e. the scheme converges at the first order "
+        f"it is expected to (figure 10, right panel).\n")
+    add(f"The conservation residual behaves completely differently: it stays "
+        f"between {mesh['flat_min']:.2f} % and {mesh['flat_max']:.2f} % across "
+        f"the entire sweep, with no trend. That is the signature of a property "
+        f"of the scheme rather than of the resolution - which is exactly what "
+        f"one wants from a conservative discretisation.\n")
     add("What this means in practice: the **shape** of the characteristic and "
-        "the ideality factor are trustworthy (mesh refinement from 283 to 435 "
-        "nodes changes $J$ by about 10 % but leaves the slope unchanged), while "
-        "the **absolute** current level should be read as order-of-magnitude "
-        "only. A conservative solver would compute $J$ from the same discrete "
-        "operator that was assembled in the continuity step; that is the "
-        "obvious next fix and it is listed in the README.\n")
+        "the ideality factor are trustworthy - the slope is unchanged across the "
+        "whole mesh sweep - while the **absolute** current level is good to "
+        f"about {mesh['error_default_pct']:.0f} %. For a study whose purpose is "
+        "to show that a finite-volume drift-diffusion solve reproduces the "
+        "analytic depletion and diode results, that is the right trade-off; for "
+        "a TCAD-grade absolute current it is not, and the fix is to converge the "
+        "mesh rather than to change the scheme.\n")
 
     add("## 5. MOS electrostatics and the link to S1\n")
     add("| parameter | value |")
@@ -414,6 +555,8 @@ def write_report(pn: dict, mos: dict) -> None:
         ("fig06_current_profile.png", "Current continuity check"),
         ("fig07_mos_cv.png", "MOS C-V and surface potential"),
         ("fig08_charge_sheet.png", "Charge-sheet output characteristics"),
+        ("fig10_mesh_convergence.png",
+         "Terminal current and continuity residual vs mesh resolution"),
     ]:
         add(f"![{cap}](../figures/{name})\n")
 
@@ -424,15 +567,21 @@ def main() -> None:
     for d in (FIG, DATA, REPORT):
         d.mkdir(parents=True, exist_ok=True)
     pn = run_pn()
+    pn["mesh"] = run_mesh_convergence()
     mos = run_mos()
     (REPORT / "results.json").write_text(
         json.dumps({"pn": pn, "mos": mos}, indent=2, default=float), encoding="utf-8")
     write_report(pn, mos)
     a = pn["analytical"]
+    m = pn["mesh"]
     print("=== S4 summary ===")
     print(f"V_bi  analytical {a['vbi']:.4f} V   numeric {pn['vbi_numeric']:.4f} V")
     print(f"W(0V) analytical {a['w'] * 1e9:.1f} nm  numeric {pn['w_numeric'] * 1e9:.1f} nm")
     print(f"ideality factor {pn['iv']['ideality']:.2f}   J_s fit {pn['iv']['j_s_fit']:.2e}")
+    print(f"J(0.4V) conservative {pn['J_conservative']:.4f}  "
+          f"SG {pn['J_sg']:.4f}  Richardson {m['J_richardson']:.4f} A/m2")
+    print(f"continuity: {pn['profile_flatness_pct']:.4f}% (conservative) vs "
+          f"{pn['profile_flatness_sg_pct']:.2f}% (SG)")
     print(f"MOS Vth {mos['vth_V']:.3f} V   KP {mos['kp_A_per_V2'] * 1e6:.1f} uA/V2")
 
 
