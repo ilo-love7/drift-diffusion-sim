@@ -130,9 +130,107 @@ At flat band the depletion approximation fails in the other direction: its semic
 3. In deep inversion the normalised capacitance must approach 1, and it reaches 0.975 at $V_G$ = 3 V, still climbing.
 4. The fixed charge must sit just under the depletion approximation, because $p = N_A e^{-\psi/V_T} < N_A$ removes part of it: the ratio is 0.87-0.98 of $qN_AW$.
 
-**What this does not do.** It replaces the charge-sheet approximation with the exact solution *of the same classical model* - Boltzmann statistics, no quantum confinement, uniform substrate. Quantum mechanics pushes the inversion charge about a nanometre away from the interface, which raises the effective oxide thickness and lowers $C$ further, so the numbers above are an upper bound on the capacitance and a lower bound on the sheet model's error. That correction is not attempted here.
+**What this does not do.** It replaces the charge-sheet approximation with the exact solution *of the same classical model* - Boltzmann statistics, no quantum confinement, uniform substrate. Quantum mechanics pushes the inversion charge away from the interface, which raises the effective oxide thickness and lowers $C$ further, so the numbers above are an upper bound on the capacitance. Section 6 puts a number on that bound.
 
-## 6. Figures
+## 6. What confinement actually costs
+
+Section 5 ends with an unquantified sentence: quantum confinement pushes the inversion charge away from the interface, so every capacitance above is an upper bound. That is a claim about a number, so here is the number.
+
+### 6.1 Method
+
+Effective-mass approximation on a uniform grid, one 1-D Schrodinger problem per valley ladder, with the exact classical potential of section 5 as the confining well (the Hartree approximation). For a (100) Si surface the six valleys split into two ladders, and both are kept because their quantisation masses differ by a factor of five:
+
+| ladder | $g_v$ | $m_z/m_0$ | $m_d/m_0$ |
+|---|---|---|---|
+| $\Delta_2$ | 2 | 0.916 | 0.19 |
+| $\Delta_4$ | 4 | 0.19 | 0.417 |
+
+Subbands are filled with the 2-D density of states, $n_i = g_v m_d kT/(\pi\hbar^2)\,\ln(1+e^{(E_F-E_i)/kT})$, and $E_F$ is chosen so that the **total** charge equals the classical value at the same surface potential. Matching charge rather than Fermi level is deliberate: it isolates the change in *distribution* from any change in the *amount*, and section 6.5 then measures what the matching conceals.
+
+### 6.2 The eigensolver, checked against a closed form
+
+A triangular well $V = qFz$ has an exact ground state, $E_1 = (\hbar^2/2m)^{1/3}(9\pi qF/8)^{2/3}$, and an exact centroid $\langle z\rangle = \tfrac{2}{3}E_1/(qF)$. Running the same discretisation on that potential is the only test that separates a grid error from a physics error:
+
+| field | $m_z$ | numeric $E_1$ | exact $E_1$ | rel. error | numeric $\langle z\rangle$ | exact |
+|---|---|---|---|---|---|---|
+| 50 MV/m, m*=0.19 | 185.7 meV | 184.3 meV | 7.7e-03 | 2.476 nm | 2.476 nm |
+| 50 MV/m, m*=0.916 | 109.9 meV | 109.1 meV | 7.7e-03 | 1.466 nm | 1.466 nm |
+| 100 MV/m, m*=0.19 | 294.8 meV | 292.6 meV | 7.7e-03 | 1.966 nm | 1.966 nm |
+| 100 MV/m, m*=0.916 | 174.5 meV | 173.2 meV | 7.7e-03 | 1.163 nm | 1.164 nm |
+
+$E_1$ is 0.8 % high everywhere, which is the $O(\Delta z^2)$ error of the three-point stencil and is the same for both masses and both fields. The centroid agrees to four figures, which is the stronger statement: the centroid is a first moment, so it is insensitive to the eigenvalue error that the grid does produce.
+
+### 6.3 Convergence, and the trap that cost the first answer
+
+| swept | values | centroid |
+|---|---|---|
+| grid step | 0.100 nm, 0.050 nm, 0.025 nm | 4.944 nm, 4.995 nm, 5.018 nm |
+| domain depth | 100 nm, 200 nm, 400 nm, 600 nm | 4.995 nm, 4.995 nm, 4.995 nm, 4.995 nm |
+| states per ladder | 20, 30, 45 | 4.987 nm, 4.995 nm, 4.997 nm |
+
+The depth sweep is flat, and that flatness is the whole point. A 20 nm domain - the obvious choice, since the inversion layer is a few nanometres thick - gives 4.57 nm and is **wrong by 9 %**. The well here is not a thin triangular notch: it is $\psi_s$ deep (0.9 V) and about 340 nm wide, so a short domain does not truncate a tail, it converts continuum states into box states with eigenvalues that do not exist. Those states carried about a third of the charge and sat at 130-190 meV above the band edge, which is exactly where the real potential has already risen past them. The fix is to keep only states below the potential at the far edge and to put the far edge in the neutral bulk. That leaves the question of where to stop the ladder, and the last two columns of the table in 6.4 answer it: the topmost state sits near 500 meV and holds of order $10^{-7}$ of the charge, so the cut is made where nothing is left to cut.
+
+### 6.4 Where the charge goes
+
+| $V_G$ (V) | $\psi_s$ (V) | $E_1(\Delta_2)$ (meV) | $E_1(\Delta_4)$ (meV) | top state (meV) | its share | classical $\bar z$ (nm) | quantum $\bar z$ (nm) | shift (nm) | classical 90 % (nm) | quantum 90 % (nm) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1.2 | 0.799 | 26.4 | 43.1 | 422 | 2e-07 | 5.04 | 6.88 | +1.84 | 11.8 | 14.0 |
+| 1.5 | 0.838 | 34.0 | 53.7 | 443 | 1e-07 | 4.19 | 6.22 | +2.03 | 10.1 | 12.7 |
+| 2.0 | 0.870 | 44.6 | 67.7 | 465 | 9e-08 | 3.33 | 5.60 | +2.27 | 8.3 | 11.5 |
+| 2.5 | 0.889 | 53.1 | 78.7 | 481 | 7e-08 | 2.80 | 5.23 | +2.44 | 7.1 | 10.8 |
+| 3.0 | 0.903 | 60.2 | 87.6 | 493 | 6e-08 | 2.43 | 5.00 | +2.56 | 6.2 | 10.4 |
+
+$E_1(\Delta_2)$ = 26-60 meV and $E_1(\Delta_4)$ = 43-88 meV over this range. The heavy-mass ladder has the lower ground state and the lighter one dominates the charge, because four valleys with $m_d$ = 0.417 carry 4.4 times the 2-D density of states of two valleys with $m_d$ = 0.19. Neither ladder alone would do.
+
+At 1.2 V the centroid moves from 5.04 to 6.88 nm; at 3 V, from 2.43 to 5.00 nm. The shift grows from +1.84 to +2.56 nm as the well steepens. Both statistics agree on the sign and the size: the 90 % depth moves out by a comparable amount, so this is not an artefact of one long tail. That matters, because both distributions *do* have long tails - the centroid is a tail-dominated statistic here, and a single number would not have shown it.
+
+### 6.5 The part charge matching hides
+
+Matching the classical charge forces the subbands to be filled to whatever Fermi level reproduces that density. The device has its own Fermi level, fixed by the bulk doping, and the two are not the same - and the difference is the largest single effect of confinement:
+
+| $V_G$ (V) | $E_F$ for matched charge (meV) | equilibrium $E_F$ (meV) | gap (meV) | quantum charge at equilibrium $E_F$ |
+|---|---|---|---|---|
+| 1.2 | -110.7 | -120.9 | 10.2 | 67.5 % |
+| 1.5 | -68.3 | -81.3 | 12.9 | 60.7 % |
+| 2.0 | -32.5 | -49.6 | 17.1 | 51.8 % |
+| 2.5 | -9.5 | -30.3 | 20.8 | 45.3 % |
+| 3.0 | +7.7 | -16.3 | 24.0 | 40.2 % |
+
+Both columns are relative to the band edge at the interface. The classical charge sits *at* that edge, so $E_F$ can lie 121 to 16 meV below it and still hold it. The quantum charge cannot: the wavefunction vanishes at the interface, so the lowest state is already 60 meV up, and the same sheet density needs $E_F$ 24 meV higher at 3 V. Filled to the equilibrium level instead, the subbands hold only **40 %** of the classical charge.
+
+That is the quantum threshold shift, and it is a bigger effect than the centroid: at fixed gate voltage the surface potential has to climb by roughly the gap before the inversion charge recovers. It is also the one part of this calculation that cannot be read off a single biased solve, because recovering the charge changes the potential that produced it.
+
+### 6.6 What it costs
+
+A charge sheet at depth $z$ adds $z/\epsilon_s$ in series with the oxide, so the centroid shift is an equivalent oxide-thickness penalty of $\Delta T_{ox} = (\epsilon_{ox}/\epsilon_s)\Delta\bar z$ = **0.85 nm** at 3 V:
+
+| $t_{ox}$ (nm) | $\Delta T_{ox}$ (nm) | $C_{quantum}/C_{classical}$ | capacitance lost |
+|---|---|---|---|
+| 20 | 0.85 | 0.961 | 3.9 % |
+| 10 | 0.85 | 0.927 | 7.3 % |
+| 5 | 0.85 | 0.872 | 12.8 % |
+| 3 | 0.85 | 0.817 | 18.3 % |
+| 2 | 0.85 | 0.767 | 23.3 % |
+
+The penalty is a fixed thickness, so it is negligible against a thick oxide and decisive against a thin one: 3.9 % at 20 nm, 23.3 % at 2 nm. Every capacitance in sections 4 and 5 is therefore high by that much - which is the number the limitation list was missing.
+
+Two honest caveats on the size. 0.85 nm is larger than the 0.3-0.4 nm usually quoted for the electron inversion layer, and the reason is visible in the table: this device is doped at $10^{16}$ cm$^{-3}$ and biased to an inversion density of only $2\times10^{12}$ cm$^{-2}$, so the layer is thick and the field moderate. Note also that this correction and the sheet-model error of section 5 point the same way - both say the real capacitance is lower than the classical sheet model gives - so they add, and in the thin-oxide limit where both are large the classical model is wrong by more than either number alone.
+
+The barrier height, by contrast, is not doing any work: sweeping it from 2 eV to a numerically infinite wall moves the centroid from 4.95, 5.00, 5.04, 5.18 nm, i.e. 4.5 %. A finite 3.1 eV barrier is kept because it is the physical value, not because the answer depends on it.
+
+### 6.7 What is not established
+
+Everything above uses the *classical* potential as the well, which is the Hartree approximation without the charge's own screening. Feeding the quantum charge back into Poisson is the obvious next step, and it does not work:
+
+| Poisson pass | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| centroid (nm) | 5.0 | 8.2 | 16.4 | 27.6 | 39.7 | 52.6 | 66.5 | 81.6 | 98.3 | 117.0 |
+
+The centroid walks from 5.0 nm to 117 nm in ten passes with successive ratios of 1.19-1.99, all above one. That is not a slow convergence, it is a runaway, and the cause is structural rather than numerical. The correction solves $\epsilon_s\,\delta\psi'' = -q(n_q - n_{cl})$ with $\delta\psi = 0$ at the far end, i.e. it holds the *bulk* potential fixed. Because the charge is matched, the far field vanishes by construction, but nothing then holds the *surface* potential fixed - the correction moves it by tens of millivolts. Holding both requires the charge to change, and at fixed gate voltage it does change, because redistributing the charge changes the inversion capacitance.
+
+So a consistent answer needs Poisson, Schrodinger and the gate equation solved together, which is a different calculation from this one. Even the sign of the residual error is not established: the classical well is steeper than the self-consistent one, and a steeper well confines the quantum charge more, which argues the shift above is an underestimate - but the same flattening also spreads the *classical* reference, so the difference between the two columns can move either way. No number in this section should be quoted as self-consistent.
+
+## 7. Figures
 
 ![Equilibrium band diagram](../figures/fig01_band_diagram.png)
 
@@ -151,4 +249,6 @@ At flat band the depletion approximation fails in the other direction: its semic
 ![Charge-sheet output characteristics](../figures/fig08_charge_sheet.png)
 
 ![Terminal current and continuity residual vs mesh resolution](../figures/fig10_mesh_convergence.png)
+
+![Quantum inversion layer: charge profile, subband ladder, centroid, the Fermi-level gap charge matching hides, the capacitance penalty, and the fixed point that does not converge](../figures/fig14_quantum_inversion.png)
 

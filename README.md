@@ -74,6 +74,12 @@ answer: the default resolution is now converged to 0.13 %.
   companion project, and the **exact** 1-D Poisson-Boltzmann solution obtained
   from its first integral — a scalar root find plus a quadrature, no mesh and no
   Newton iteration. The second is used to price the first.
+- **A 1-D Schrödinger solve in the inversion well**, on both (100) Si valley
+  ladders, with the exact classical potential as the confining well. It exists to
+  put a number on the repository's own caveat — that the classical capacitances
+  are upper bounds — and it reports what that number is, plus the two things the
+  cheap calculation cannot see: the quantum threshold shift and the fact that
+  closing the Poisson loop does not converge.
 
 ## Install
 
@@ -101,9 +107,11 @@ W(0V) analytical 146.8 nm   numeric 142.2 nm
 ideality factor 1.05   J_s fit 6.67e-07
 MOS Vth 0.996 V   KP 103.6 uA/V2
 MOS exact: psi_s(3V) 0.903 V vs charge sheet 2.475 V;  Qinv error at 1 V overdrive +20.7%
+quantum: centroid 2.43 -> 5.00 nm (+2.56);  dTox 0.85 nm;  loss 3.9% @20nm / 23.3% @2nm
+quantum threshold gap 24.0 meV at 3 V; charge at equilibrium EF 40% of classical
 ```
 
-Nine figures and `reports/report.md` are written alongside.
+Ten figures and `reports/report.md` are written alongside.
 
 ## Results
 
@@ -273,6 +281,71 @@ assertion:**
 4. The fixed charge sits just under the depletion approximation, because
    `p = N_A e^{−ψ/V_T} < N_A` removes part of it — 0.87–0.98 of `q N_A W`.
 
+### What confinement actually costs
+
+The subsection above ends with a caveat it cannot price: the classical model has
+no quantum confinement, so every capacitance it produces is an upper bound. This
+prices it.
+
+A 1-D effective-mass Schrödinger problem is solved in the inversion well, once
+per valley ladder — (100) Si splits the six valleys into Δ₂ (2 valleys,
+`m_z = 0.916`) and Δ₄ (4 valleys, `m_z = 0.19`), and both are kept because the
+quantisation masses differ fivefold. Subbands are filled with the 2-D density of
+states and the total charge is matched to the classical value at the same
+surface potential, so only the *distribution* differs.
+
+**The solver is checked against a closed form first.** A triangular well has an
+exact `E₁` and an exact `⟨z⟩`; the same discretisation reproduces `E₁` to 0.8 %
+(the O(Δz²) stencil error, identical at both masses and both fields) and `⟨z⟩` to
+four figures.
+
+| V_G (V) | E₁(Δ₂) | E₁(Δ₄) | classical z̄ | quantum z̄ | shift |
+|---|---|---|---|---|---|
+| 1.2 | 26.4 meV | 43.1 meV | 5.04 nm | 6.88 nm | +1.84 nm |
+| 2.0 | 44.6 meV | 67.7 meV | 3.33 nm | 5.60 nm | +2.27 nm |
+| 3.0 | 60.2 meV | 87.6 meV | 2.43 nm | 5.00 nm | +2.56 nm |
+
+The shift is an equivalent oxide thickness of
+`ΔT_ox = (ε_ox/ε_s)·Δz̄` = **0.85 nm**, which costs:
+
+| t_ox | 20 nm | 10 nm | 5 nm | 3 nm | 2 nm |
+|---|---|---|---|---|---|
+| capacitance lost | 3.9 % | 7.3 % | 12.8 % | 18.3 % | **23.3 %** |
+
+So the caveat has a number, and it is not small: against a 2 nm oxide the
+classical model is high by nearly a quarter. 0.85 nm is larger than the
+0.3–0.4 nm usually quoted for the electron inversion layer, and the numbers say
+why — this device is doped at 1e16 cm⁻³ and biased to only 2e12 cm⁻² of
+inversion charge, so the layer is thick and the field moderate.
+
+**Two things the cheap calculation would have hidden.**
+
+*Charge matching invents a Fermi level.* The device's own Fermi level is fixed
+by the bulk doping, and the quantum subbands need a higher one to hold the same
+sheet density, because the wavefunction vanishes at the interface and the
+ground state is already 60 meV up. The gap is 10 meV at 1.2 V and **24 meV at
+3 V**; filled to the equilibrium level instead, the subbands hold only **40 %**
+of the classical charge. That is the quantum threshold shift, and it is a larger
+effect than the centroid.
+
+*Closing the Poisson loop does not converge.* Feeding the quantum charge back
+into Poisson moves the centroid 5.0 → 8.2 → 16.4 → … → 117 nm in ten passes,
+with successive ratios of 1.19–1.99 — every one above one. The cause is
+structural: the correction holds the bulk potential fixed while moving the
+surface potential by tens of millivolts, and holding both requires the charge to
+change, which at fixed gate voltage it does. A consistent answer needs Poisson,
+Schrödinger and the gate equation solved together. **No number here is
+self-consistent**, and the report says so.
+
+Two numerical traps are worth recording because both produced wrong answers
+first. A 20 nm domain — the obvious choice, since the inversion layer is a few
+nanometres thick — gives 4.57 nm and is **9 % wrong**, because the well is 0.9 V
+deep and 340 nm wide, so a short domain converts continuum states into box
+states with populations large enough to matter; the reported value is flat from
+100 nm to 600 nm. And the Fermi-level root find has to be done in electron-volts:
+an `xtol` of 1e-14 on a root of order 1e-19 J is larger than the whole bracket,
+and `brentq` then returns a bracket edge while reporting success.
+
 ### Figures
 
 | | |
@@ -283,8 +356,10 @@ assertion:**
 | Depletion width vs bias, numerical vs analytical | **The honest part**: the conservative flux is flat; the SG re-evaluation is not |
 | ![Mesh convergence](./figures/fig10_mesh_convergence.png) | ![MOS electrostatics](./figures/fig07_mos_cv.png) |
 | Terminal current and continuity residual versus junction mesh spacing | **Exact Poisson-Boltzmann versus the charge-sheet model**: the surface potential it leaves unpinned, the inversion charge, the capacitance, and what the sheet approximation costs |
+| ![Quantum inversion layer](./figures/fig14_quantum_inversion.png) | |
+| **Quantum inversion layer**: the charge profile, the subband ladder, the centroid, the Fermi-level gap that charge matching hides, the capacitance penalty versus oxide thickness, and the Poisson fixed point that runs away | |
 
-The full set (9 figures) is in [`figures/`](./figures).
+The full set (10 figures) is in [`figures/`](./figures).
 
 ## Repository layout
 
@@ -293,7 +368,9 @@ src/
   dd_solver.py      the p-n junction solver: SG fitting, Gummel loop, IV sweep
   mos_model.py      MOS electrostatics: charge-sheet model and the exact
                     Poisson-Boltzmann first integral used to price it
-  run_all.py        validation suite, mesh-convergence study, 9 figures, report
+  quantum_well.py   1-D Schrödinger solve in the inversion well, two valley
+                    ladders, 2-D subband occupation, capacitance penalty
+  run_all.py        validation suite, mesh-convergence study, 10 figures, report
 figures/            generated .png files
 reports/            report.md and results.json
 ```
@@ -317,10 +394,18 @@ reports/            report.md and results.json
   diverges above `V_G ≈ 1.2 V`. But the 1-D Poisson-Boltzmann equation has a
   first integral, so the *exact* electrostatics of that classical model are
   available in closed form; the charge-sheet model is kept only as the object
-  being compared. What the exact solution does not add is quantum mechanics:
-  confinement pushes the inversion charge about a nanometre from the interface,
-  which raises the effective oxide thickness, so the capacitances reported here
-  are upper bounds and the sheet model's error is a lower bound.
+  being compared. What the exact solution does not add is quantum mechanics, and
+  that is now measured rather than asserted: confinement moves the charge
+  centroid out by 2.56 nm at 3 V, which is 0.85 nm of equivalent oxide thickness,
+  so the capacitances reported here are high by **3.9 % at 20 nm oxide and 23.3 %
+  at 2 nm** — upper bounds, with the number attached.
+- **The quantum correction is Hartree-level and is not self-consistent.**
+  Feeding the quantum charge back into Poisson diverges (centroid 5 → 117 nm in
+  ten passes, ratios 1.19–1.99), because the correction as written pins the bulk
+  potential while the surface potential moves. The direction of that residual
+  error is not established either, since the same flattening that would spread
+  the quantum charge also spreads the classical reference. See the report,
+  section 6.7.
 - **SRH only, with τ_n = τ_p = 10 ns.** No Auger, no radiative recombination.
 - **The individual `Jn`/`Jp` components are not flat** and should not be: carrier
   conversion through recombination moves current from one carrier to the other

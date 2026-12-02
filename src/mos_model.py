@@ -281,7 +281,16 @@ class ExactMOS:
 
     def charges(self, vg: float) -> Dict[str, float]:
         """``psi_s``, total / inversion / fixed charge, and ``C/C_ox``."""
-        ps = self.surface_potential(vg)
+        return self.charges_at(self.surface_potential(vg))
+
+    def charges_at(self, ps: float) -> Dict[str, float]:
+        """Same quantities, parameterised by the surface potential.
+
+        The quantum loop needs the classical solution at an arbitrary ``psi_s``
+        rather than at an arbitrary ``V_G``, because the gate voltage is the
+        thing it is trying to re-solve.  Keeping one implementation means the
+        two entry points cannot drift apart.
+        """
         if ps <= 0.0:
             q_sc = -self.eps_s * float(self.field(ps))
             # at flat band the semiconductor capacitance is the Debye
@@ -336,11 +345,14 @@ class ExactMOS:
     # -- inversion layer geometry -----------------------------------------
     def inversion_layer(self, vg: float) -> Dict[str, float]:
         """Centroid depth and the depth holding 90 % of the inversion charge."""
-        ps = self.surface_potential(vg)
+        return self.inversion_layer_at(self.surface_potential(vg))
+
+    def inversion_layer_at(self, ps: float) -> Dict[str, float]:
+        """Same geometry, parameterised by the surface potential."""
         # below threshold the (n - n_b) weight is numerical noise: a centroid
         # computed from it would be a number with no meaning
-        if ps <= 0.0 or self.charges(vg)["q_inv"] > -1e-6 * abs(
-                self.charges(vg)["q_sc"]):
+        if ps <= 0.0 or self.charges_at(ps)["q_inv"] > -1e-6 * abs(
+                self.charges_at(ps)["q_sc"]):
             return {"centroid_nm": float("nan"), "depth90_nm": float("nan")}
         t, psi, dxdt, w_inv, _ = self._quad_nodes(ps)
         x = self._distance_from_interface(t, dxdt)

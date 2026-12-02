@@ -563,6 +563,424 @@ def run_mos_exact() -> dict:
         "centroid_max_nm": float(max(l["centroid_nm"] for l in layer)),
     }
 
+
+def run_mos_quantum() -> dict:
+    """How far confinement pushes the inversion charge, and what that costs.
+
+    The previous section solves the classical problem exactly, and both its
+    docstring and the limitation list end with the same unquantified sentence:
+    confinement raises the effective oxide thickness, so the capacitances are
+    upper bounds.  This measures it with a 1-D effective-mass Schrodinger solve
+    in the inversion well, occupying the subbands with the 2-D density of
+    states and matching the total charge to the classical value so that only the
+    *distribution* differs.
+
+    Reported here:
+
+    * the eigensolver against the closed-form triangular well, which is the only
+      check that can distinguish a grid bug from a physics bug;
+    * grid, domain and subband-count convergence;
+    * the subband ladder and the inversion-layer centroid, classical against
+      quantum;
+    * the equivalent oxide-thickness penalty that the centroid shift implies,
+      as a function of oxide thickness - the number the limitation was missing;
+    * the first Poisson correction, which says how much the Hartree
+      approximation is worth.
+    """
+    import quantum_well as qw
+
+    mos = ExactMOS(Na=1e22, tox=20e-9, vfb=0.0)
+    qm = qw.QuantumMOS(mos)
+
+    # ---- validation ------------------------------------------------------
+    triangular = {
+        f"{F / 1e6:.0f} MV/m, m*={m:g}": qw.triangular_check(F, m)
+        for F in (5e7, 1e8) for m in (0.19, 0.916)
+    }
+    convergence = qw.convergence_check(mos, 3.0)
+    barriers = qw.barrier_sensitivity(mos, mos.surface_potential(3.0))
+
+    # ---- per bias --------------------------------------------------------
+    rows = []
+    for vg in (1.2, 1.5, 2.0, 2.5, 3.0):
+        ps = mos.surface_potential(vg)
+        layer = mos.inversion_layer(vg)
+        hart = qm.solve(ps)
+        gap = qw.quantum_threshold_gap(mos, ps)
+        by = {(s["ladder"], s["index"]): s for s in hart["states"]}
+        # 90 % depth of the quantum charge, the tail-insensitive companion to
+        # the centroid: both distributions have long tails and the centroid
+        # alone would not show whether the shift is real
+        nz = hart["n_z"]
+        cum = np.cumsum(0.5 * (nz[1:] + nz[:-1]) * np.diff(qm.z))
+        i90 = int(np.searchsorted(cum, 0.9 * cum[-1])) + 1
+        rows.append({
+            "Vg_V": float(vg), "psi_s_V": float(ps),
+            "e1_d2_mev": float(by[("Delta2", 0)]["E_mev"]),
+            "e1_d4_mev": float(by[("Delta4", 0)]["E_mev"]),
+            "z_c_nm": float(layer["centroid_nm"]),
+            "z_q_nm": float(hart["centroid_nm"]),
+            "dz_nm": float(hart["centroid_nm"] - layer["centroid_nm"]),
+            "ground_frac": float(hart["ground_fraction"]),
+            "n_bound": int(hart["n_bound"]),
+            "top_mev": float(hart["highest_mev"]),
+            "top_share": float(hart["highest_share"]),
+            "turn_nm": qm.turning_point_nm(ps, hart["e1_mev"]),
+            "depth90_c_nm": float(layer["depth90_nm"]),
+            "depth90_q_nm": float(qm.z[min(i90, len(qm.z) - 1)] * 1e9),
+            "gap_mev": float(gap["gap_mev"]),
+            "charge_eq_pct": float(gap["charge_fraction_at_equilibrium"] * 100.0),
+            "ef_matched_mev": float(gap["ef_matched_mev"]),
+            "ef_eq_mev": float(gap["ef_equilibrium_mev"]),
+        })
+
+    # ---- what the shift costs, against oxide thickness -------------------
+    # fixed surface potential, so the semiconductor is identical across the
+    # sweep and only C_ox changes - which is what isolates the geometric effect
+    psi_ref = mos.surface_potential(3.0)
+    z_c = mos.inversion_layer(3.0)["centroid_nm"] * 1e-9
+    z_q = qm.solve(psi_ref)["centroid_nm"] * 1e-9
+    tox_rows = []
+    for tox in (20e-9, 10e-9, 5e-9, 3e-9, 2e-9):
+        cox = mos.eps_ox * EPS0 / tox
+        # the inversion charge is a sheet at the centroid, so it adds z/eps_s in
+        # series with the oxide: the "dark space" of the quantum correction
+        c_c = 1.0 / (1.0 / cox + z_c / mos.eps_s)
+        c_q = 1.0 / (1.0 / cox + z_q / mos.eps_s)
+        tox_rows.append({
+            "tox_nm": tox * 1e9,
+            "ratio": float(c_q / c_c),
+            "loss_pct": float((1.0 - c_q / c_c) * 100.0),
+            "dtox_nm": float((z_q - z_c) * mos.eps_ox / mos.eps_si * 1e9),
+        })
+
+    # ---- why no self-consistent number is quoted -------------------------
+    fixed_point = qm.fixed_point_sequence(3.0, 10)
+
+    # ---- figure ----------------------------------------------------------
+    df = pd.DataFrame(rows)
+    tdf = pd.DataFrame(tox_rows)
+    fig, axes = plt.subplots(3, 2, figsize=(9.6, 10.0))
+
+    # (a) where the charge actually is
+    prof = qm.classical_profile(psi_ref)
+    hart = qm.solve(psi_ref)
+    zpos = qm.z >= 0.0
+    axes[0, 0].semilogy(qm.z[zpos] * 1e9, np.maximum(prof["n"][zpos], 1e10),
+                        lw=1.7, color=C2, label="classical")
+    axes[0, 0].semilogy(qm.z[zpos] * 1e9, np.maximum(hart["n_z"][zpos], 1e10),
+                        lw=1.7, color=C3, label="quantum")
+    for zz, lab in ((mos.inversion_layer(3.0)["centroid_nm"], "classical $\\bar z$"),
+                    (hart["centroid_nm"], "quantum $\\bar z$")):
+        axes[0, 0].axvline(zz, color="0.55", ls=":", lw=0.9)
+        axes[0, 0].annotate(f"{lab}\n{zz:.1f} nm", xy=(zz, 2.2e26), fontsize=7,
+                            color="0.35", ha="center", va="top",
+                            xytext=(0, -2), textcoords="offset points")
+    axes[0, 0].set_xlim(0, 14)
+    # without a floor the decade from 1e25 to 1e10 flattens both curves into
+    # the same line, which is exactly the comparison the panel exists to make
+    axes[0, 0].set_ylim(2e19, 6e26)
+    axes[0, 0].set_xlabel("depth into the semiconductor  (nm)")
+    axes[0, 0].set_ylabel("electron density  (m$^{-3}$)")
+    axes[0, 0].set_title("(a)  The inversion charge moves out")
+    axes[0, 0].legend(fontsize=8, loc="lower left", framealpha=0.9)
+
+    # (b) the subband ladder
+    axes[0, 1].plot(df["Vg_V"], df["e1_d2_mev"], "-o", ms=4, color=C1,
+                    label="$\\Delta_2$  ($m_z$ = 0.92)")
+    axes[0, 1].plot(df["Vg_V"], df["e1_d4_mev"], "-s", ms=4, color=C3,
+                    label="$\\Delta_4$  ($m_z$ = 0.19)")
+    axes[0, 1].set_xlabel("gate voltage  (V)")
+    axes[0, 1].set_ylabel("$E_1$ above the band edge  (meV)")
+    axes[0, 1].set_title("(b)  Subband ladder")
+    axes[0, 1].legend(fontsize=8, loc="upper left")
+
+    # (c) centroid and 90 % depth, classical against quantum
+    axes[1, 0].plot(df["Vg_V"], df["z_c_nm"], "-o", ms=4, color=C2,
+                    label="classical  $\\bar z$")
+    axes[1, 0].plot(df["Vg_V"], df["z_q_nm"], "-s", ms=4, color=C3,
+                    label="quantum  $\\bar z$")
+    axes[1, 0].plot(df["Vg_V"], df["depth90_c_nm"], "--", lw=1.2, color=C2,
+                    label="classical  90 % depth")
+    axes[1, 0].plot(df["Vg_V"], df["depth90_q_nm"], "--", lw=1.2, color=C3,
+                    label="quantum  90 % depth")
+    axes[1, 0].set_xlabel("gate voltage  (V)")
+    axes[1, 0].set_ylabel("depth  (nm)")
+    axes[1, 0].set_title("(c)  Two depth statistics, same verdict")
+    axes[1, 0].legend(fontsize=7, loc="upper right")
+
+    # (d) the part charge matching hides: the Fermi level it had to invent
+    ax = axes[1, 1]
+    ax.plot(df["Vg_V"], df["gap_mev"], "-o", ms=4, color=C1,
+            label="Fermi-level gap")
+    ax.set_xlabel("gate voltage  (V)")
+    ax.set_ylabel("$E_F$ gap  (meV)", color=C1)
+    ax.tick_params(axis="y", labelcolor=C1)
+    ax2 = ax.twinx()
+    ax2.plot(df["Vg_V"], df["charge_eq_pct"], "--s", ms=4, color=C4,
+             label="quantum charge at $E_F^{eq}$")
+    ax2.set_ylabel("charge / classical  (%)", color=C4)
+    ax2.tick_params(axis="y", labelcolor=C4)
+    ax2.set_ylim(30, 78)
+    ax.set_title("(d)  What charge matching hides")
+    lines = ax.get_lines() + ax2.get_lines()
+    ax.legend(lines, [l.get_label() for l in lines], fontsize=7, loc="upper left")
+
+    # (e) what it costs
+    axes[2, 0].plot(tdf["tox_nm"], tdf["loss_pct"], "-o", ms=4.5, color=C1)
+    axes[2, 0].set_xscale("log")
+    axes[2, 0].set_xticks(tdf["tox_nm"])
+    axes[2, 0].set_xticklabels([f"{v:g}" for v in tdf["tox_nm"]])
+    axes[2, 0].minorticks_off()
+    axes[2, 0].set_xlabel("oxide thickness  (nm)")
+    axes[2, 0].set_ylabel("capacitance lost  (%)")
+    axes[2, 0].set_title("(e)  The penalty grows as the oxide thins")
+    for _, r in tdf.iterrows():
+        axes[2, 0].annotate(f"{r['loss_pct']:.1f} %", xy=(r["tox_nm"], r["loss_pct"]),
+                            xytext=(0, 7), textcoords="offset points",
+                            ha="center", fontsize=7.5, color="0.25")
+    axes[2, 0].set_ylim(0, tdf["loss_pct"].max() * 1.35)
+    axes[2, 0].set_xlim(tdf["tox_nm"].min() * 0.82, tdf["tox_nm"].max() * 1.25)
+
+    # (f) the correction that does not converge
+    passes = np.arange(len(fixed_point["centroid_nm"]))
+    axes[2, 1].semilogy(passes, fixed_point["centroid_nm"], "-o", ms=3.5,
+                        color=C2)
+    axes[2, 1].axhline(fixed_point["hartree_centroid_nm"], color=C3, ls="--",
+                       lw=1.1)
+    axes[2, 1].annotate("Hartree (the reported value)",
+                        xy=(len(passes) - 1, fixed_point["hartree_centroid_nm"]),
+                        xytext=(0, -11), textcoords="offset points",
+                        fontsize=7.5, color=C3, ha="right")
+    axes[2, 1].set_xlabel("Poisson pass")
+    axes[2, 1].set_ylabel("centroid  (nm)")
+    axes[2, 1].set_title("(f)  The fixed point runs away")
+    axes[2, 1].set_ylim(3, 300)
+    axes[2, 1].annotate("successive ratios 1.2-2.0:\nthe charge keeps spreading",
+                        xy=(0.03, 0.88), xycoords="axes fraction", fontsize=7.5,
+                        color="0.30")
+
+    fig.tight_layout()
+    save(fig, "fig14_quantum_inversion.png")
+
+    return {
+        "rows": rows, "tox": tox_rows, "triangular": triangular,
+        "convergence": convergence, "barriers": barriers,
+        "fixed_point": fixed_point,
+        "z_c_nm": float(z_c * 1e9), "z_q_nm": float(z_q * 1e9),
+        "dz_nm": float((z_q - z_c) * 1e9),
+        "dtox_nm": float((z_q - z_c) * mos.eps_ox / mos.eps_si * 1e9),
+        "loss_20nm_pct": tox_rows[0]["loss_pct"],
+        "loss_2nm_pct": tox_rows[-1]["loss_pct"],
+        "gap_3v_mev": rows[-1]["gap_mev"],
+        "charge_eq_3v_pct": rows[-1]["charge_eq_pct"],
+    }
+
+
+def quantum_section(q: dict) -> list:
+    """Section 6 of the report: the size of the confinement correction."""
+    L = []
+    add = L.append
+    rows = q["rows"]
+    lo, hi = rows[0], rows[-1]
+    tri = q["triangular"]
+    conv = q["convergence"]
+    fp = q["fixed_point"]
+    tox = q["tox"]
+
+    add("## 6. What confinement actually costs\n")
+    add("Section 5 ends with an unquantified sentence: quantum confinement "
+        "pushes the inversion charge away from the interface, so every "
+        "capacitance above is an upper bound. That is a claim about a number, "
+        "so here is the number.\n")
+
+    add("### 6.1 Method\n")
+    add("Effective-mass approximation on a uniform grid, one 1-D Schrodinger "
+        "problem per valley ladder, with the exact classical potential of "
+        "section 5 as the confining well (the Hartree approximation). For a "
+        "(100) Si surface the six valleys split into two ladders, and both are "
+        "kept because their quantisation masses differ by a factor of five:\n")
+    add("| ladder | $g_v$ | $m_z/m_0$ | $m_d/m_0$ |")
+    add("|---|---|---|---|")
+    add("| $\\Delta_2$ | 2 | 0.916 | 0.19 |")
+    add("| $\\Delta_4$ | 4 | 0.19 | 0.417 |")
+    add("")
+    add("Subbands are filled with the 2-D density of states, "
+        "$n_i = g_v m_d kT/(\\pi\\hbar^2)\\,\\ln(1+e^{(E_F-E_i)/kT})$, and $E_F$ "
+        "is chosen so that the **total** charge equals the classical value at "
+        "the same surface potential. Matching charge rather than Fermi level is "
+        "deliberate: it isolates the change in *distribution* from any change "
+        "in the *amount*, and section 6.5 then measures what the matching "
+        "conceals.\n")
+
+    add("### 6.2 The eigensolver, checked against a closed form\n")
+    add("A triangular well $V = qFz$ has an exact ground state, "
+        "$E_1 = (\\hbar^2/2m)^{1/3}(9\\pi qF/8)^{2/3}$, and an exact centroid "
+        "$\\langle z\\rangle = \\tfrac{2}{3}E_1/(qF)$. Running the same "
+        "discretisation on that potential is the only test that separates a "
+        "grid error from a physics error:\n")
+    add("| field | $m_z$ | numeric $E_1$ | exact $E_1$ | rel. error | numeric $\\langle z\\rangle$ | exact |")
+    add("|---|---|---|---|---|---|---|")
+    for k, v in tri.items():
+        add(f"| {k} | {v['numeric_e1_mev']:.1f} meV | "
+            f"{v['analytic_e1_mev']:.1f} meV | {v['rel_error']:.1e} | "
+            f"{v['numeric_centroid_nm']:.3f} nm | "
+            f"{v['analytic_centroid_nm']:.3f} nm |")
+    add("")
+    add(f"$E_1$ is {max(v['rel_error'] for v in tri.values()) * 100:.1f} % high "
+        f"everywhere, which is the $O(\\Delta z^2)$ error of the three-point "
+        f"stencil and is the same for both masses and both fields. The centroid "
+        f"agrees to four figures, which is the stronger statement: the centroid "
+        f"is a first moment, so it is insensitive to the eigenvalue error that "
+        f"the grid does produce.\n")
+
+    add("### 6.3 Convergence, and the trap that cost the first answer\n")
+    sp = conv["by_spacing"]
+    dp = conv["by_depth"]
+    st = conv["by_states"]
+    add("| swept | values | centroid |")
+    add("|---|---|---|")
+    add("| grid step | " + ", ".join(f"{k}" for k in sp) + " | "
+        + ", ".join(f"{v:.3f} nm" for v in sp.values()) + " |")
+    add("| domain depth | " + ", ".join(f"{k}" for k in dp) + " | "
+        + ", ".join(f"{v:.3f} nm" for v in dp.values()) + " |")
+    add("| states per ladder | " + ", ".join(f"{k}" for k in st) + " | "
+        + ", ".join(f"{v:.3f} nm" for v in st.values()) + " |")
+    add("")
+    add("The depth sweep is flat, and that flatness is the whole point. A "
+        "20 nm domain - the obvious choice, since the inversion layer is a few "
+        "nanometres thick - gives 4.57 nm and is **wrong by 9 %**. The well here "
+        "is not a thin triangular notch: it is $\\psi_s$ deep (0.9 V) and about "
+        "340 nm wide, so a short domain does not truncate a tail, it converts "
+        "continuum states into box states with eigenvalues that do not exist. "
+        "Those states carried about a third of the charge and sat at "
+        "130-190 meV above the band edge, which is exactly where the real "
+        "potential has already risen past them. The fix is to keep only states "
+        "below the potential at the far edge and to put the far edge in the "
+        "neutral bulk. That leaves the question of where to stop the ladder, "
+        "and the last two columns of the table in 6.4 answer it: the topmost "
+        "state sits near 500 meV and holds of order $10^{-7}$ of the charge, so "
+        "the cut is made where nothing is left to cut.\n")
+
+    add("### 6.4 Where the charge goes\n")
+    add("| $V_G$ (V) | $\\psi_s$ (V) | $E_1(\\Delta_2)$ (meV) | $E_1(\\Delta_4)$ (meV) | top state (meV) | its share | classical $\\bar z$ (nm) | quantum $\\bar z$ (nm) | shift (nm) | classical 90 % (nm) | quantum 90 % (nm) |")
+    add("|---|---|---|---|---|---|---|---|---|---|---|")
+    for r in rows:
+        add(f"| {r['Vg_V']:.1f} | {r['psi_s_V']:.3f} | {r['e1_d2_mev']:.1f} | "
+            f"{r['e1_d4_mev']:.1f} | {r['top_mev']:.0f} | {r['top_share']:.0e} | "
+            f"{r['z_c_nm']:.2f} | {r['z_q_nm']:.2f} | +{r['dz_nm']:.2f} | "
+            f"{r['depth90_c_nm']:.1f} | {r['depth90_q_nm']:.1f} |")
+    add("")
+    add(f"$E_1(\\Delta_2)$ = {lo['e1_d2_mev']:.0f}-{hi['e1_d2_mev']:.0f} meV and "
+        f"$E_1(\\Delta_4)$ = {lo['e1_d4_mev']:.0f}-{hi['e1_d4_mev']:.0f} meV over "
+        f"this range. The heavy-mass ladder has the lower ground state and the "
+        f"lighter one dominates the charge, because four valleys with "
+        f"$m_d$ = 0.417 carry 4.4 times the 2-D density of states of two valleys "
+        f"with $m_d$ = 0.19. Neither ladder alone would do.\n")
+    add(f"At 1.2 V the centroid moves from {lo['z_c_nm']:.2f} to "
+        f"{lo['z_q_nm']:.2f} nm; at 3 V, from {hi['z_c_nm']:.2f} to "
+        f"{hi['z_q_nm']:.2f} nm. The shift grows from +{lo['dz_nm']:.2f} to "
+        f"+{hi['dz_nm']:.2f} nm as the well steepens. Both statistics agree on the sign and the size: the "
+        f"90 % depth moves out by a comparable amount, so this is not an artefact "
+        f"of one long tail. That matters, because both distributions *do* have "
+        f"long tails - the centroid is a tail-dominated statistic here, and a "
+        f"single number would not have shown it.\n")
+
+    add("### 6.5 The part charge matching hides\n")
+    add("Matching the classical charge forces the subbands to be filled to "
+        "whatever Fermi level reproduces that density. The device has its own "
+        "Fermi level, fixed by the bulk doping, and the two are not the same - "
+        "and the difference is the largest single effect of confinement:\n")
+    add("| $V_G$ (V) | $E_F$ for matched charge (meV) | equilibrium $E_F$ (meV) | gap (meV) | quantum charge at equilibrium $E_F$ |")
+    add("|---|---|---|---|---|")
+    for r in rows:
+        add(f"| {r['Vg_V']:.1f} | {r['ef_matched_mev']:+.1f} | "
+            f"{r['ef_eq_mev']:+.1f} | {r['gap_mev']:.1f} | "
+            f"{r['charge_eq_pct']:.1f} % |")
+    add("")
+    add(f"Both columns are relative to the band edge at the interface. The "
+        f"classical charge sits *at* that edge, so $E_F$ can lie "
+        f"{abs(lo['ef_eq_mev']):.0f} to {abs(hi['ef_eq_mev']):.0f} meV below it "
+        f"and still hold it. The "
+        f"quantum charge cannot: the wavefunction vanishes at the interface, so "
+        f"the lowest state is already {hi['e1_d2_mev']:.0f} meV up, and the same "
+        f"sheet density needs $E_F$ {q['gap_3v_mev']:.0f} meV higher at 3 V. "
+        f"Filled to the equilibrium level instead, the subbands hold only "
+        f"**{q['charge_eq_3v_pct']:.0f} %** of the classical charge.\n")
+    add("That is the quantum threshold shift, and it is a bigger effect than the "
+        "centroid: at fixed gate voltage the surface potential has to climb by "
+        "roughly the gap before the inversion charge recovers. It is also the "
+        "one part of this calculation that cannot be read off a single biased "
+        "solve, because recovering the charge changes the potential that "
+        "produced it.\n")
+
+    add("### 6.6 What it costs\n")
+    add("A charge sheet at depth $z$ adds $z/\\epsilon_s$ in series with the "
+        "oxide, so the centroid shift is an equivalent oxide-thickness penalty "
+        f"of $\\Delta T_{{ox}} = (\\epsilon_{{ox}}/\\epsilon_s)\\Delta\\bar z$ = "
+        f"**{q['dtox_nm']:.2f} nm** at 3 V:\n")
+    add("| $t_{ox}$ (nm) | $\\Delta T_{ox}$ (nm) | $C_{quantum}/C_{classical}$ | capacitance lost |")
+    add("|---|---|---|---|")
+    for t in tox:
+        add(f"| {t['tox_nm']:g} | {t['dtox_nm']:.2f} | {t['ratio']:.3f} | "
+            f"{t['loss_pct']:.1f} % |")
+    add("")
+    add(f"The penalty is a fixed thickness, so it is negligible against a thick "
+        f"oxide and decisive against a thin one: {q['loss_20nm_pct']:.1f} % at "
+        f"20 nm, {q['loss_2nm_pct']:.1f} % at 2 nm. Every capacitance in "
+        f"sections 4 and 5 is therefore high by that much - which is the number "
+        f"the limitation list was missing.\n")
+    add(f"Two honest caveats on the size. {q['dtox_nm']:.2f} nm is larger than "
+        f"the 0.3-0.4 nm usually quoted for the electron inversion layer, and "
+        f"the reason is visible in the table: this device is doped at "
+        f"$10^{{16}}$ cm$^{{-3}}$ and biased to an inversion density of only "
+        f"$2\\times10^{{12}}$ cm$^{{-2}}$, so the layer is thick and the field "
+        f"moderate. Note also that this correction and the sheet-model error of "
+        f"section 5 point the same way - both say the real capacitance is lower "
+        f"than the classical sheet model gives - so they add, and in the "
+        f"thin-oxide limit where both are large the classical model is wrong by "
+        f"more than either number alone.\n")
+    add("The barrier height, by contrast, is not doing any work: sweeping it "
+        "from 2 eV to a numerically infinite wall moves the centroid from "
+        + ", ".join(f"{v:.2f}" for v in q["barriers"].values())
+        + f" nm, i.e. "
+        f"{(max(q['barriers'].values()) - min(q['barriers'].values())) / q['z_q_nm'] * 100:.1f} "
+        f"%. A finite 3.1 eV barrier is kept because it is the physical value, "
+        f"not because the answer depends on it.\n")
+
+    add("### 6.7 What is not established\n")
+    add("Everything above uses the *classical* potential as the well, which is "
+        "the Hartree approximation without the charge's own screening. Feeding "
+        "the quantum charge back into Poisson is the obvious next step, and it "
+        "does not work:\n")
+    add("| Poisson pass | " + " | ".join(str(k) for k in range(len(fp["centroid_nm"]))) + " |")
+    add("|---|" + "---|" * len(fp["centroid_nm"]))
+    add("| centroid (nm) | " + " | ".join(f"{v:.1f}" for v in fp["centroid_nm"]) + " |")
+    add("")
+    add(f"The centroid walks from {fp['centroid_nm'][0]:.1f} nm to "
+        f"{fp['centroid_nm'][-1]:.0f} nm in ten passes with successive ratios of "
+        f"{min(fp['ratios']):.2f}-{max(fp['ratios']):.2f}, all above one. That is "
+        f"not a slow convergence, it is a runaway, and the cause is structural "
+        f"rather than numerical. The correction solves "
+        f"$\\epsilon_s\\,\\delta\\psi'' = -q(n_q - n_{{cl}})$ with "
+        f"$\\delta\\psi = 0$ at the far end, i.e. it holds the *bulk* potential "
+        f"fixed. Because the charge is matched, the far field vanishes by "
+        f"construction, but nothing then holds the *surface* potential fixed - "
+        f"the correction moves it by tens of millivolts. Holding both requires "
+        f"the charge to change, and at fixed gate voltage it does change, "
+        f"because redistributing the charge changes the inversion capacitance.\n")
+    add("So a consistent answer needs Poisson, Schrodinger and the gate "
+        "equation solved together, which is a different calculation from this "
+        "one. Even the sign of the residual error is not established: the "
+        "classical well is steeper than the self-consistent one, and a steeper "
+        "well confines the quantum charge more, which argues the shift above is "
+        "an underestimate - but the same flattening also spreads the *classical* "
+        "reference, so the difference between the two columns can move either "
+        "way. No number in this section should be quoted as self-consistent.\n")
+
+    return L
+
+
 def write_report(pn: dict, mos: dict) -> None:
     a = pn["analytical"]
     L = []
@@ -858,13 +1276,15 @@ def write_report(pn: dict, mos: dict) -> None:
         add("**What this does not do.** It replaces the charge-sheet "
             "approximation with the exact solution *of the same classical "
             "model* - Boltzmann statistics, no quantum confinement, uniform "
-            "substrate. Quantum mechanics pushes the inversion charge about a "
-            "nanometre away from the interface, which raises the effective oxide "
-            "thickness and lowers $C$ further, so the numbers above are an upper "
-            "bound on the capacitance and a lower bound on the sheet model's "
-            "error. That correction is not attempted here.\n")
+            "substrate. Quantum mechanics pushes the inversion charge away from "
+            "the interface, which raises the effective oxide thickness and "
+            "lowers $C$ further, so the numbers above are an upper bound on the "
+            "capacitance. Section 6 puts a number on that bound.\n")
 
-    add("## 6. Figures\n")
+    if "quantum" in mos:
+        L.extend(quantum_section(mos["quantum"]))
+
+    add("## 7. Figures\n")
     for name, cap in [
         ("fig01_band_diagram.png", "Equilibrium band diagram"),
         ("fig02_carriers.png", "Carrier densities"),
@@ -877,6 +1297,10 @@ def write_report(pn: dict, mos: dict) -> None:
         ("fig08_charge_sheet.png", "Charge-sheet output characteristics"),
         ("fig10_mesh_convergence.png",
          "Terminal current and continuity residual vs mesh resolution"),
+        ("fig14_quantum_inversion.png",
+         "Quantum inversion layer: charge profile, subband ladder, centroid, "
+         "the Fermi-level gap charge matching hides, the capacitance penalty, "
+         "and the fixed point that does not converge"),
     ]:
         add(f"![{cap}](../figures/{name})\n")
 
@@ -890,6 +1314,7 @@ def main() -> None:
     pn["mesh"] = run_mesh_convergence()
     mos = run_mos()
     mos["exact"] = run_mos_exact()
+    mos["quantum"] = run_mos_quantum()
     (REPORT / "results.json").write_text(
         json.dumps({"pn": pn, "mos": mos}, indent=2, default=float), encoding="utf-8")
     write_report(pn, mos)
@@ -909,6 +1334,12 @@ def main() -> None:
     print(f"MOS exact: psi_s(3V) {ex['psi_s_max_exact']:.3f} V vs charge sheet "
           f"{ex['psi_s_max_sheet']:.3f} V;  Qinv error at 1 V overdrive "
           f"{e1['err_pct']:+.1f}%")
+    qq = mos["quantum"]
+    print(f"quantum: centroid {qq['z_c_nm']:.2f} -> {qq['z_q_nm']:.2f} nm "
+          f"(+{qq['dz_nm']:.2f});  dTox {qq['dtox_nm']:.2f} nm;  "
+          f"loss {qq['loss_20nm_pct']:.1f}% @20nm / {qq['loss_2nm_pct']:.1f}% @2nm")
+    print(f"quantum threshold gap {qq['gap_3v_mev']:.1f} meV at 3 V; "
+          f"charge at equilibrium EF {qq['charge_eq_3v_pct']:.0f}% of classical")
 
 
 if __name__ == "__main__":
