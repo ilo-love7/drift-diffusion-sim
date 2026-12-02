@@ -657,9 +657,18 @@ def run_mos_quantum() -> dict:
     # ---- why no self-consistent number is quoted -------------------------
     fixed_point = qm.fixed_point_sequence(3.0, 10)
 
-    # ---- figure ----------------------------------------------------------
+    # ---- data ------------------------------------------------------------
     df = pd.DataFrame(rows)
     tdf = pd.DataFrame(tox_rows)
+    df.to_csv(DATA / "mos_quantum.csv", index=False)
+    tdf.to_csv(DATA / "mos_quantum_capacitance.csv", index=False)
+    pd.DataFrame({
+        "pass": list(range(len(fixed_point["centroid_nm"]))),
+        "centroid_nm": fixed_point["centroid_nm"],
+        "dpsi_interface_mV": fixed_point["dpsi_interface_mv"],
+    }).to_csv(DATA / "mos_quantum_fixed_point.csv", index=False)
+
+    # ---- figure ----------------------------------------------------------
     fig, axes = plt.subplots(3, 2, figsize=(9.6, 10.0))
 
     # (a) where the charge actually is
