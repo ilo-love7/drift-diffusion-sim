@@ -69,8 +69,11 @@ answer: the default resolution is now converged to 0.13 %.
   peak doping; 461 geometrically graded nodes, finest at the junction.
 - **Analytical cross-checks** at every step: `V_bi`, depletion width vs bias,
   doping scaling, ideality factor.
-- **A MOS electrostatics module** (depletion + charge-sheet model) that closes the
-  loop with the SPICE extraction in the companion project.
+- **A MOS electrostatics module in two versions**: the standard depletion +
+  charge-sheet model that closes the loop with the SPICE extraction in the
+  companion project, and the **exact** 1-D Poisson-Boltzmann solution obtained
+  from its first integral — a scalar root find plus a quadrature, no mesh and no
+  Newton iteration. The second is used to price the first.
 
 ## Install
 
@@ -97,9 +100,10 @@ V_bi  analytical 0.8334 V   numeric 0.8334 V
 W(0V) analytical 146.8 nm   numeric 142.2 nm
 ideality factor 1.05   J_s fit 6.67e-07
 MOS Vth 0.996 V   KP 103.6 uA/V2
+MOS exact: psi_s(3V) 0.903 V vs charge sheet 2.475 V;  Qinv error at 1 V overdrive +20.7%
 ```
 
-Eight figures and `reports/report.md` are written alongside.
+Nine figures and `reports/report.md` are written alongside.
 
 ## Results
 
@@ -202,6 +206,73 @@ simulated I-V data: that project extracted **K_P = 100.4 µA/V²** from a Level-
 model with t_ox = 20 nm and µ_n = 600 cm²/V/s, and the electrostatics here give
 **103.6 µA/V²** for the same stack. Two independent routes, 3 % apart.
 
+### What the charge-sheet approximation costs
+
+The MOS model is the standard one, and it makes two approximations that are
+usually stated and rarely measured: the surface potential comes from the
+**depletion** equation, so inversion charge never enters Poisson's equation; and
+that charge is then added as a **sheet**, `Q_inv = -C_ox (V_G - V_th)`.
+
+Neither has to be taken on faith. In one dimension the Poisson-Boltzmann equation
+has a first integral, `E² = 2qF(ψ)/ε_s` with
+`F(ψ) = n_b V_T(e^{ψ/V_T} − 1) + N_A V_T(e^{−ψ/V_T} − 1) + N_A ψ`; Gauss's law at
+the interface turns the gate voltage into a **scalar** root find, and everything
+else is a quadrature over ψ. No mesh, no Newton iteration.
+
+That is not a rhetorical point. Solving the same equation with
+`scipy.integrate.solve_bvp` converges at `V_G = 1 V` and **diverges** above
+`V_G ≈ 1.2 V`, because the carrier density spans twenty decades across two
+nanometres — which is exactly why the closed form is worth having.
+
+| V_G − V_th | ψ_s exact | ψ_s sheet | −Q_inv exact | −Q_inv sheet | error |
+|---|---|---|---|---|---|
+| 0.05 V | 0.7462 V | 0.7562 V | 0.0298 | 0.0863 | **+190 %** |
+| 0.20 V | 0.7978 V | 0.8828 V | 0.1848 | 0.3453 | +87 % |
+| 1.00 V | 0.8697 V | 1.5773 V | 1.4305 | 1.7266 | +21 % |
+| 2.00 V | 0.9032 V | 2.4717 V | 3.0972 | 3.4531 | +11.5 % |
+
+*(−Q_inv in mC/m².)*
+
+**The surface potential is not merely inaccurate, it is unphysical.** At
+`V_G = 3 V` the charge-sheet model reports 2.48 V against a true 0.90 V. Nothing
+pins it, because the model has no inversion charge in Poisson's equation to
+absorb the extra gate voltage.
+
+**The inversion charge is better behaved, and its error has a shape.** It is
++190 % at 0.05 V of overdrive and +11.5 % at 2 V: the charge rises exponentially
+with ψ_s while the model extrapolates it linearly from V_th. Note what the first
+row is really saying — the two surface potentials differ by 10 mV, one part in
+seventy, and the charges differ by a factor of 2.9. "The surface potential looks
+about right" is not a defence when the quantity anyone uses is exponential in it.
+
+**The error grows as the oxide thins**: +20.7 % at 20 nm and +34.9 % at 2 nm, at
+1 V of overdrive. A thinner oxide has a larger C_ox, so the same overdrive pushes
+ψ_s further above 2φ_F — the term the sheet model throws away.
+
+At flat band the depletion approximation fails in the other direction: its
+semiconductor capacitance diverges, so the model falls back to `C = C_ox` exactly
+where the exact answer is `ε_s/L_D` in series with C_ox — 0.59 C_ox against the
+model's 1.00 (L_D = 41 nm).
+
+**How thick is the inversion layer?** The exact profile gives a charge centroid of
+2.0–5.0 nm over the overdrive range, with 90 % of the charge inside 5–12 nm. The
+docstring's "1–3 nm" is right for the centroid at strong inversion and optimistic
+at moderate inversion; a numerical solver would need roughly 0.2 nm near the
+interface to put ten points across that centroid.
+
+**Four checks, because a closed form nobody checks is just a more confident
+assertion:**
+
+1. Gauss's law versus the two quadratures that split the charge:
+   `|Q_sc − (Q_inv + Q_fix)|/|Q_sc| ≤ 6.5e-08`.
+2. Below threshold the exact solution approaches the depletion one — 9.1 % apart
+   at `V_G = 0.2 V`, 0.88 % at 0.8 V. It is not supposed to agree at 0.2 V: there
+   the exact solution is in the Debye regime, where the depletion approximation
+   does not apply at all.
+3. In deep inversion `C/C_ox → 1`; it reaches 0.975 at 3 V, still climbing.
+4. The fixed charge sits just under the depletion approximation, because
+   `p = N_A e^{−ψ/V_T} < N_A` removes part of it — 0.87–0.98 of `q N_A W`.
+
 ### Figures
 
 | | |
@@ -210,8 +281,8 @@ model with t_ox = 20 nm and µ_n = 600 cm²/V/s, and the electrostatics here giv
 | Equilibrium band diagram at V_bi = 0.8334 V | Forward I-V, linear and semilog |
 | ![Depletion width vs bias](./figures/fig04_depletion_width.png) | ![Current continuity check](./figures/fig06_current_profile.png) |
 | Depletion width vs bias, numerical vs analytical | **The honest part**: the conservative flux is flat; the SG re-evaluation is not |
-| ![Mesh convergence](./figures/fig10_mesh_convergence.png) | |
-| Terminal current and continuity residual versus junction mesh spacing | |
+| ![Mesh convergence](./figures/fig10_mesh_convergence.png) | ![MOS electrostatics](./figures/fig07_mos_cv.png) |
+| Terminal current and continuity residual versus junction mesh spacing | **Exact Poisson-Boltzmann versus the charge-sheet model**: the surface potential it leaves unpinned, the inversion charge, the capacitance, and what the sheet approximation costs |
 
 The full set (9 figures) is in [`figures/`](./figures).
 
@@ -220,7 +291,8 @@ The full set (9 figures) is in [`figures/`](./figures).
 ```
 src/
   dd_solver.py      the p-n junction solver: SG fitting, Gummel loop, IV sweep
-  mos_model.py      analytical depletion + charge-sheet MOS electrostatics
+  mos_model.py      MOS electrostatics: charge-sheet model and the exact
+                    Poisson-Boltzmann first integral used to price it
   run_all.py        validation suite, mesh-convergence study, 9 figures, report
 figures/            generated .png files
 reports/            report.md and results.json
@@ -239,10 +311,16 @@ reports/            report.md and results.json
   rather than pretending.
 - **One-dimensional, isothermal, no quantum corrections.** No tunnelling, no
   bandgap narrowing, no hot carriers. This is a teaching-grade solver, not TCAD.
-- **The MOS part is analytical, not numerical.** A finite-volume Poisson solve
-  cannot resolve a 1–3 nm inversion layer on a mesh sized for the depletion
-  region; the module therefore uses the standard depletion + charge-sheet model,
-  which is documented in its docstring rather than hidden.
+- **The MOS part is classical, not numerical — and that is now a choice, not a
+  constraint.** A finite-volume Poisson solve cannot resolve the inversion layer
+  on a mesh sized for the depletion region, and `solve_bvp` on the same equation
+  diverges above `V_G ≈ 1.2 V`. But the 1-D Poisson-Boltzmann equation has a
+  first integral, so the *exact* electrostatics of that classical model are
+  available in closed form; the charge-sheet model is kept only as the object
+  being compared. What the exact solution does not add is quantum mechanics:
+  confinement pushes the inversion charge about a nanometre from the interface,
+  which raises the effective oxide thickness, so the capacitances reported here
+  are upper bounds and the sheet model's error is a lower bound.
 - **SRH only, with τ_n = τ_p = 10 ns.** No Auger, no radiative recombination.
 - **The individual `Jn`/`Jp` components are not flat** and should not be: carrier
   conversion through recombination moves current from one carrier to the other

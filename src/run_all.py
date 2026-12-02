@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from dd_solver import EPS0, Q, PNJunction, thermal_voltage  # noqa: E402
-from mos_model import MOSElectrostatics  # noqa: E402
+from mos_model import ExactMOS, MOSElectrostatics  # noqa: E402
 
 FIG = ROOT / "figures"
 DATA = ROOT / "data"
@@ -364,24 +364,6 @@ def run_mos() -> dict:
     pd.DataFrame({"Vg_V": cv["vg"], "C_Fm2": cv["c"], "phi_s_V": cv["phi_s"],
                   "Qinv_Cm2": cv["q_inv"]}).to_csv(DATA / "mos_cv.csv", index=False)
 
-    fig, axes = plt.subplots(1, 2, figsize=(9.4, 3.7))
-    axes[0].plot(cv["vg"], cv["c"] / mos.cox, lw=1.6, color=C1)
-    axes[0].axhline(1.0, color=C4, ls=":", lw=0.9)
-    axes[0].axvline(mos.vth, color=C2, ls="--", lw=1.0)
-    axes[0].annotate(f"$V_{{th}}$={mos.vth:.2f} V", xy=(mos.vth, 0.55),
-                     xytext=(mos.vth + 0.25, 0.62), fontsize=8, color=C2,
-                     arrowprops=dict(arrowstyle="->", color=C2, lw=0.8))
-    axes[0].set_xlabel("gate voltage  (V)")
-    axes[0].set_ylabel("$C/C_{ox}$")
-    axes[0].set_title("Quasi-static C-V (depletion model)")
-    axes[1].plot(cv["vg"], cv["phi_s"], lw=1.6, color=C3)
-    axes[1].axhline(2 * mos.phi_f, color=C2, ls="--", lw=1.0,
-                    label="$2\\phi_F$")
-    axes[1].set_xlabel("gate voltage  (V)")
-    axes[1].set_ylabel("surface potential  (V)")
-    axes[1].set_title("Surface potential vs gate bias")
-    axes[1].legend(fontsize=8)
-    save(fig, "fig07_mos_cv.png")
 
     # charge-sheet I-V
     vgs_list = [1.5, 2.0, 2.5, 3.0]
@@ -408,6 +390,178 @@ def run_mos() -> dict:
         "tox_nm": mos.tox * 1e9, "w_over_l": mos.w_over_l,
     }
 
+
+def run_mos_exact() -> dict:
+    """Exact Poisson-Boltzmann electrostatics, and what the charge sheet costs.
+
+    The charge-sheet model is not wrong so much as *unexamined*: it solves the
+    surface potential from the depletion equation, so inversion charge never
+    enters Poisson's equation, and then adds that charge as a sheet.  Both
+    approximations can be measured against the exact one-dimensional solution,
+    which is a first integral rather than a numerical solve - see
+    :class:`mos_model.ExactMOS`.
+
+    What is reported here:
+
+    * the surface potential the charge-sheet model returns in strong inversion,
+      which is not pinned by inversion and therefore runs away;
+    * the error of ``-C_ox (V_G - V_th)`` against the exact inversion charge,
+      as a function of overdrive and of oxide thickness;
+    * the thickness of the inversion layer, which is the scale a numerical
+      solver would have to resolve;
+    * three consistency checks, because a closed form that nobody checks is
+      just a more confident assertion.
+    """
+    exact = ExactMOS(Na=1e22, tox=20e-9, vfb=0.0)
+    sheet = MOSElectrostatics(Na=1e22, tox=20e-9, vfb=0.0)
+
+    # start just above flat band: at exactly V_G = V_FB the depletion
+    # approximation has an infinite semiconductor capacitance, so the
+    # charge-sheet C-V has a spurious jump there (reported separately)
+    vg = np.linspace(0.02, 3.0, 121)
+    rows = []
+    for v in vg:
+        c = exact.charges(v)
+        rows.append({
+            "Vg_V": v,
+            "psi_s_exact": c["psi_s"],
+            "psi_s_sheet": sheet.surface_potential(v),
+            "Qinv_exact": c["q_inv"],
+            "Qinv_sheet": sheet.inversion_charge(v),
+            "Qsc_exact": c["q_sc"],
+            "Qfix_exact": c["q_fix"],
+            "C_over_Cox_exact": c["c_over_cox"],
+            "C_over_Cox_sheet": sheet.capacitance(v) / sheet.cox,
+        })
+    df = pd.DataFrame(rows)
+    df.to_csv(DATA / "mos_exact.csv", index=False)
+
+    # ---- error at fixed overdrive ----------------------------------------
+    def error_at(v_ov: float, tox: float) -> dict:
+        ex = ExactMOS(Na=1e22, tox=tox, vfb=0.0)
+        sh = MOSElectrostatics(Na=1e22, tox=tox, vfb=0.0)
+        v = sh.vth + v_ov
+        c = ex.charges(v)
+        q_sheet = sh.inversion_charge(v)
+        return {"v_ov": v_ov, "Vg": v, "q_exact": c["q_inv"],
+                "q_sheet": q_sheet,
+                "err_pct": 100.0 * (q_sheet - c["q_inv"]) / c["q_inv"],
+                "psi_s_exact": c["psi_s"],
+                "psi_s_sheet": sh.surface_potential(v)}
+
+    overdrives = (0.05, 0.1, 0.2, 0.5, 1.0, 2.0)
+    err_rows = [error_at(v, 20e-9) for v in overdrives]
+
+    tox_list = (20e-9, 10e-9, 5e-9, 2e-9)
+    tox_rows = []
+    for t in tox_list:
+        for v_ov in (0.5, 1.0, 2.0):
+            e = error_at(v_ov, t)
+            e["tox_nm"] = t * 1e9
+            tox_rows.append(e)
+    pd.DataFrame(tox_rows).to_csv(DATA / "mos_charge_sheet_error.csv", index=False)
+
+    # ---- inversion layer geometry ----------------------------------------
+    layer = []
+    for v_ov in (0.2, 0.5, 1.0, 2.0, 3.0):
+        v = sheet.vth + v_ov
+        il = exact.inversion_layer(v)
+        layer.append({"v_ov": v_ov, "Vg": v, **il})
+    pd.DataFrame(layer).to_csv(DATA / "mos_inversion_layer.csv", index=False)
+
+    # ---- consistency checks ----------------------------------------------
+    # (1) Gauss's law versus the two quadratures that split the charge
+    gauss_err = float(np.max(np.abs(
+        df["Qsc_exact"] - (df["Qinv_exact"] + df["Qfix_exact"]))
+        / np.abs(df["Qsc_exact"]).clip(lower=1e-12)))
+    # (2) below threshold the exact solution must approach the depletion one.
+    # It does so from above as V_G grows, because at very low bias the exact
+    # solution is in the Debye (linear) regime where the depletion approximation
+    # does not apply at all - so both ends of the window are quoted, not the max.
+    def dev_at(v: float) -> float:
+        row = df.iloc[int(np.argmin(np.abs(df["Vg_V"].to_numpy() - v)))]
+        return float(abs(row["psi_s_exact"] - row["psi_s_sheet"])
+                     / row["psi_s_exact"]) * 100
+    dev_low, dev_high = dev_at(0.2), dev_at(0.8)
+    # (3) deep inversion the normalised capacitance must approach 1
+    c_hi = float(df["C_over_Cox_exact"].iloc[-1])
+    # (4) the fixed charge must be just under the depletion approximation,
+    # because p = N_A e^{-psi/VT} < N_A removes part of it
+    ps = df["psi_s_exact"].to_numpy()
+    sel = ps > 0.1                       # below this the depletion width is 0
+    w_dep = np.sqrt(2 * exact.eps_s * ps[sel] / (Q * exact.Na))
+    fix_ratio = df["Qfix_exact"].abs().to_numpy()[sel] / (Q * exact.Na * w_dep)
+
+    fig, axes = plt.subplots(1, 4, figsize=(14.6, 3.6))
+    axes[0].plot(df["Vg_V"], df["psi_s_exact"], lw=1.7, color=C3,
+                 label="exact (Poisson-Boltzmann)")
+    axes[0].plot(df["Vg_V"], df["psi_s_sheet"], lw=1.3, ls="--", color=C2,
+                 label="charge sheet (depletion only)")
+    axes[0].axhline(2 * sheet.phi_f, color=C4, ls=":", lw=0.9)
+    axes[0].annotate(r"$2\phi_F$", xy=(2.15, 2 * sheet.phi_f), xytext=(0, 4),
+                     textcoords="offset points", fontsize=8, color="0.35",
+                     ha="center")
+    axes[0].set_xlabel("gate voltage  (V)")
+    axes[0].set_ylabel("surface potential  (V)")
+    axes[0].set_title("(a)  The surface potential is pinned")
+    axes[0].legend(fontsize=7.5, loc="upper left")
+
+    # log scale: the point is the *exponential* onset, which a linear axis
+    # hides behind the two curves looking identical
+    axes[1].semilogy(df["Vg_V"], np.maximum(-df["Qinv_exact"], 1e-12) * 1e3,
+                     lw=1.7, color=C3, label="exact")
+    axes[1].semilogy(df["Vg_V"], np.maximum(-df["Qinv_sheet"], 1e-12) * 1e3,
+                     lw=1.3, ls="--", color=C2, label="charge sheet")
+    axes[1].axvline(sheet.vth, color=C4, ls=":", lw=0.9)
+    axes[1].set_xlabel("gate voltage  (V)")
+    axes[1].set_ylabel(r"$-Q_{inv}$  (mC/m$^2$)")
+    axes[1].set_title("(b)  Inversion charge (log scale)")
+    axes[1].legend(fontsize=8, loc="lower right")
+
+    axes[2].plot(df["Vg_V"], df["C_over_Cox_exact"], lw=1.7, color=C3,
+                 label="exact")
+    axes[2].plot(df["Vg_V"], df["C_over_Cox_sheet"], lw=1.3, ls="--", color=C2,
+                 label="charge sheet")
+    axes[2].axhline(1.0, color=C4, ls=":", lw=0.9)
+    axes[2].set_xlabel("gate voltage  (V)")
+    axes[2].set_ylabel("$C/C_{ox}$")
+    axes[2].set_title("(c)  Normalised gate capacitance")
+    axes[2].legend(fontsize=8, loc="upper left")
+
+    for i, t in enumerate(tox_list):
+        sub = [r for r in tox_rows if abs(r["tox_nm"] - t * 1e9) < 1e-9]
+        axes[3].plot([r["v_ov"] for r in sub], [r["err_pct"] for r in sub],
+                     "-o", ms=4, color=[C1, C2, C3, C4][i],
+                     label=f"{t * 1e9:g} nm oxide")
+    axes[3].axhline(0, color="0.35", lw=0.9)
+    axes[3].set_xlabel("overdrive  $V_G - V_{th}$  (V)")
+    axes[3].set_ylabel("charge-sheet error  (%)")
+    axes[3].set_title("(d)  What the sheet approximation costs")
+    axes[3].legend(fontsize=7.5, loc="upper right")
+    save(fig, "fig07_mos_cv.png")
+
+    # flat band: the exact semiconductor capacitance is eps_s/L_D, while the
+    # depletion approximation diverges there and the model falls back to C_ox
+    l_d = float(np.sqrt(exact.eps_s * exact.VT / (Q * exact.Na)))
+    c_debye = (exact.eps_s / l_d) / (exact.Cox + exact.eps_s / l_d)
+    flat = {"c_over_cox_exact": c_debye,
+            "c_over_cox_sheet": sheet.capacitance(0.0) / sheet.cox,
+            "L_D_nm": l_d * 1e9}
+
+    return {
+        "vth_V": float(sheet.vth), "phi_f_V": float(sheet.phi_f),
+        "flat_band": flat,
+        "psi_s_max_exact": float(df["psi_s_exact"].iloc[-1]),
+        "psi_s_max_sheet": float(df["psi_s_sheet"].iloc[-1]),
+        "errors": err_rows, "tox_errors": tox_rows, "layer": layer,
+        "gauss_err": gauss_err,
+        "low_bias_dev_pct": {"at_0p2V": dev_low, "at_0p8V": dev_high},
+        "c_hi": c_hi,
+        "fix_ratio_min": float(fix_ratio.min()),
+        "fix_ratio_max": float(fix_ratio.max()),
+        "centroid_min_nm": float(min(l["centroid_nm"] for l in layer)),
+        "centroid_max_nm": float(max(l["centroid_nm"] for l in layer)),
+    }
 
 def write_report(pn: dict, mos: dict) -> None:
     a = pn["analytical"]
@@ -584,6 +738,132 @@ def write_report(pn: dict, mos: dict) -> None:
         "two independent routes agree, which closes the loop between the "
         "device-physics project (S4) and the compact-model project (S1).\n")
 
+    ex = mos.get("exact")
+    if ex:
+        add("### 5.1 What the charge-sheet approximation costs\n")
+        add("The model above is the standard one, and it makes two approximations "
+            "that are usually stated and rarely measured: the surface potential "
+            "comes from the **depletion** equation, so inversion charge never "
+            "enters Poisson's equation; and that charge is then added as a "
+            "**sheet** at the interface, with "
+            "$Q_{inv} = -C_{ox}(V_G - V_{th})$.\n")
+        add("Neither approximation has to be taken on faith. In one dimension the "
+            "Poisson-Boltzmann equation has a first integral: multiplying by "
+            "$d\\psi/dx$ and integrating from the neutral bulk gives "
+            "$E^2 = 2qF(\\psi)/\\epsilon_s$ with "
+            "$F(\\psi) = n_b V_T(e^{\\psi/V_T}-1) + N_A V_T(e^{-\\psi/V_T}-1) + "
+            "N_A\\psi$. Gauss's law at the interface then turns the gate voltage "
+            "into a **scalar** root find, and every other quantity - inversion "
+            "charge, fixed charge, carrier profile, small-signal capacitance - "
+            "becomes a quadrature over $\\psi$. No mesh, no Newton iteration, no "
+            "conditioning problem.\n")
+        add("That last point is not a rhetorical one. The same equation solved "
+            "numerically with `scipy.integrate.solve_bvp` converges at "
+            "$V_G = 1$ V and **diverges** above $V_G \\approx 1.2$ V, because the "
+            "carrier density spans twenty decades across two nanometres. The "
+            "closed form sidesteps exactly that difficulty, which is why the "
+            "module docstring's claim that a numerical solve is impractical is "
+            "correct - and also why the numerical solve is unnecessary.\n")
+
+        add("| $V_G - V_{th}$ (V) | $\\psi_s$ exact (V) | $\\psi_s$ sheet (V) | "
+            "$-Q_{inv}$ exact | $-Q_{inv}$ sheet | error |")
+        add("|---|---|---|---|---|---|")
+        for e in ex["errors"]:
+            add(f"| {e['v_ov']:.2f} | {e['psi_s_exact']:.4f} | "
+                f"{e['psi_s_sheet']:.4f} | {-e['q_exact'] * 1e3:.4f} | "
+                f"{-e['q_sheet'] * 1e3:.4f} | {e['err_pct']:+.1f} % |")
+        add("")
+        add("*$-Q_{inv}$ in mC/m$^2$.*")
+        add("")
+
+        e_small = ex["errors"][0]
+        e_mid = next(e for e in ex["errors"] if abs(e["v_ov"] - 1.0) < 1e-9)
+        e_big = ex["errors"][-1]
+        add(f"**Two things are wrong, and only one of them is small.** The "
+            f"surface potential is not merely inaccurate, it is unphysical: at "
+            f"$V_G$ = 3 V the charge-sheet model reports "
+            f"{ex['psi_s_max_sheet']:.2f} V while the true surface potential is "
+            f"{ex['psi_s_max_exact']:.2f} V. Nothing pins it, because the model "
+            f"has no inversion charge in Poisson's equation to absorb the extra "
+            f"gate voltage, so it keeps rising almost linearly.\n")
+        add(f"The inversion charge is better behaved, and the error has a shape "
+            f"worth understanding: **{e_small['err_pct']:+.0f} %** at "
+            f"{e_small['v_ov']:.2f} V of overdrive, **{e_mid['err_pct']:+.0f} %** "
+            f"at {e_mid['v_ov']:.1f} V, **{e_big['err_pct']:+.0f} %** at "
+            f"{e_big['v_ov']:.1f} V. The charge rises exponentially with "
+            f"$\\psi_s$ while the model extrapolates it linearly from $V_{{th}}$, "
+            f"so the relative error is largest just above threshold and decays "
+            f"as $1/(V_G - V_{{th}})$. Near threshold the sheet model is off by "
+            f"a factor of three; at 2 V of overdrive it is off by a tenth.\n")
+
+        add(f"Note what the first row is really saying. At 0.05 V of overdrive "
+            f"the two surface potentials differ by only "
+            f"{abs(e_small['psi_s_sheet'] - e_small['psi_s_exact']) * 1e3:.0f} mV "
+            f"- one part in seventy - and the inversion charges differ by a "
+            f"factor of {e_small['q_sheet'] / e_small['q_exact']:.1f}. "
+            f"Inversion charge is exponential in $\\psi_s$, so \"the surface "
+            f"potential looks about right\" is not a defence: a model that is "
+            f"1 % off in $\\psi_s$ near threshold is 30 % off in the quantity "
+            f"anyone actually uses.\n")
+
+        tox = ex["tox_errors"]
+        thin = [t for t in tox if abs(t["tox_nm"] - 2.0) < 1e-9
+                and abs(t["v_ov"] - 1.0) < 1e-9][0]
+        thick = [t for t in tox if abs(t["tox_nm"] - 20.0) < 1e-9
+                 and abs(t["v_ov"] - 1.0) < 1e-9][0]
+        add(f"**The error grows as the oxide thins**: at 1 V of overdrive it is "
+            f"{thick['err_pct']:+.1f} % at 20 nm and {thin['err_pct']:+.1f} % at "
+            f"2 nm. A thinner oxide has a larger $C_{{ox}}$, so the same "
+            f"overdrive pushes $\\psi_s$ further above $2\\phi_F$ - the term the "
+            f"sheet model throws away - while the inversion charge it is being "
+            f"compared against grows more slowly.\n")
+
+        fl = ex["flat_band"]
+        add(f"At flat band the depletion approximation fails in the other "
+            f"direction: its semiconductor capacitance diverges, so the model "
+            f"falls back to $C = C_{{ox}}$ exactly where the exact answer is "
+            f"$\\epsilon_s/L_D$ in series with $C_{{ox}}$, i.e. "
+            f"{fl['c_over_cox_exact']:.2f} $C_{{ox}}$ against the model's "
+            f"{fl['c_over_cox_sheet']:.2f}. $L_D$ = {fl['L_D_nm']:.0f} nm.\n")
+
+        add(f"**How thick is the inversion layer?** The exact profile gives a "
+            f"charge centroid of {ex['centroid_min_nm']:.1f}-"
+            f"{ex['centroid_max_nm']:.1f} nm over the overdrive range, with 90 % "
+            f"of the charge inside "
+            f"{min(l['depth90_nm'] for l in ex['layer']):.0f}-"
+            f"{max(l['depth90_nm'] for l in ex['layer']):.0f} nm. So the "
+            f"docstring's \"1-3 nm\" is right for the centroid at strong "
+            f"inversion, and optimistic at moderate inversion. A numerical "
+            f"solver would need roughly 0.2 nm near the interface to put ten "
+            f"points across that centroid.\n")
+
+        add("**Four checks, because a closed form nobody checks is just a more "
+            "confident assertion.**\n")
+        add(f"1. Gauss's law versus the two quadratures that split the charge: "
+            f"$|Q_{{sc}} - (Q_{{inv}} + Q_{{fix}})|/|Q_{{sc}}|$ is at most "
+            f"**{ex['gauss_err']:.1e}**.")
+        add(f"2. Below threshold the exact solution must approach the depletion "
+            f"one, and it does: {ex['low_bias_dev_pct']['at_0p2V']:.1f} % apart "
+            f"at $V_G$ = 0.2 V, {ex['low_bias_dev_pct']['at_0p8V']:.2f} % at "
+            f"0.8 V. It is not supposed to agree at 0.2 V - there the exact "
+            f"solution is in the Debye regime, where the depletion approximation "
+            f"does not apply at all.")
+        add(f"3. In deep inversion the normalised capacitance must approach 1, "
+            f"and it reaches {ex['c_hi']:.3f} at $V_G$ = 3 V, still climbing.")
+        add(f"4. The fixed charge must sit just under the depletion "
+            f"approximation, because $p = N_A e^{{-\\psi/V_T}} < N_A$ removes part "
+            f"of it: the ratio is {ex['fix_ratio_min']:.2f}-"
+            f"{ex['fix_ratio_max']:.2f} of $qN_AW$.\n")
+
+        add("**What this does not do.** It replaces the charge-sheet "
+            "approximation with the exact solution *of the same classical "
+            "model* - Boltzmann statistics, no quantum confinement, uniform "
+            "substrate. Quantum mechanics pushes the inversion charge about a "
+            "nanometre away from the interface, which raises the effective oxide "
+            "thickness and lowers $C$ further, so the numbers above are an upper "
+            "bound on the capacitance and a lower bound on the sheet model's "
+            "error. That correction is not attempted here.\n")
+
     add("## 6. Figures\n")
     for name, cap in [
         ("fig01_band_diagram.png", "Equilibrium band diagram"),
@@ -592,7 +872,8 @@ def write_report(pn: dict, mos: dict) -> None:
         ("fig04_depletion_width.png", "Depletion width vs bias"),
         ("fig05_doping_sensitivity.png", "Doping sensitivity"),
         ("fig06_current_profile.png", "Current continuity check"),
-        ("fig07_mos_cv.png", "MOS C-V and surface potential"),
+        ("fig07_mos_cv.png",
+         "MOS electrostatics: exact Poisson-Boltzmann versus the charge-sheet model"),
         ("fig08_charge_sheet.png", "Charge-sheet output characteristics"),
         ("fig10_mesh_convergence.png",
          "Terminal current and continuity residual vs mesh resolution"),
@@ -608,6 +889,7 @@ def main() -> None:
     pn = run_pn()
     pn["mesh"] = run_mesh_convergence()
     mos = run_mos()
+    mos["exact"] = run_mos_exact()
     (REPORT / "results.json").write_text(
         json.dumps({"pn": pn, "mos": mos}, indent=2, default=float), encoding="utf-8")
     write_report(pn, mos)
@@ -622,6 +904,11 @@ def main() -> None:
     print(f"continuity: {pn['profile_flatness_pct']:.4f}% (conservative) vs "
           f"{pn['profile_flatness_sg_pct']:.2f}% (SG)")
     print(f"MOS Vth {mos['vth_V']:.3f} V   KP {mos['kp_A_per_V2'] * 1e6:.1f} uA/V2")
+    ex = mos["exact"]
+    e1 = next(e for e in ex["errors"] if abs(e["v_ov"] - 1.0) < 1e-9)
+    print(f"MOS exact: psi_s(3V) {ex['psi_s_max_exact']:.3f} V vs charge sheet "
+          f"{ex['psi_s_max_sheet']:.3f} V;  Qinv error at 1 V overdrive "
+          f"{e1['err_pct']:+.1f}%")
 
 
 if __name__ == "__main__":

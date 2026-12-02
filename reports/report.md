@@ -92,6 +92,46 @@ What this means in practice: the **shape** of the characteristic and the idealit
 
 This is the same charge-sheet physics that project S1 fits to SPICE data: S1 extracted $K_P$ = 100.4 $\mu$A/V$^2$ from a Level-1 model with $t_{ox}$ = 20 nm and $\mu_n$ = 600 cm$^2$/V/s, and the electrostatics here give 103.6 $\mu$A/V$^2$ for the same stack. The two independent routes agree, which closes the loop between the device-physics project (S4) and the compact-model project (S1).
 
+### 5.1 What the charge-sheet approximation costs
+
+The model above is the standard one, and it makes two approximations that are usually stated and rarely measured: the surface potential comes from the **depletion** equation, so inversion charge never enters Poisson's equation; and that charge is then added as a **sheet** at the interface, with $Q_{inv} = -C_{ox}(V_G - V_{th})$.
+
+Neither approximation has to be taken on faith. In one dimension the Poisson-Boltzmann equation has a first integral: multiplying by $d\psi/dx$ and integrating from the neutral bulk gives $E^2 = 2qF(\psi)/\epsilon_s$ with $F(\psi) = n_b V_T(e^{\psi/V_T}-1) + N_A V_T(e^{-\psi/V_T}-1) + N_A\psi$. Gauss's law at the interface then turns the gate voltage into a **scalar** root find, and every other quantity - inversion charge, fixed charge, carrier profile, small-signal capacitance - becomes a quadrature over $\psi$. No mesh, no Newton iteration, no conditioning problem.
+
+That last point is not a rhetorical one. The same equation solved numerically with `scipy.integrate.solve_bvp` converges at $V_G = 1$ V and **diverges** above $V_G \approx 1.2$ V, because the carrier density spans twenty decades across two nanometres. The closed form sidesteps exactly that difficulty, which is why the module docstring's claim that a numerical solve is impractical is correct - and also why the numerical solve is unnecessary.
+
+| $V_G - V_{th}$ (V) | $\psi_s$ exact (V) | $\psi_s$ sheet (V) | $-Q_{inv}$ exact | $-Q_{inv}$ sheet | error |
+|---|---|---|---|---|---|
+| 0.05 | 0.7462 | 0.7562 | 0.0298 | 0.0863 | +189.8 % |
+| 0.10 | 0.7693 | 0.7982 | 0.0691 | 0.1727 | +150.0 % |
+| 0.20 | 0.7978 | 0.8828 | 0.1848 | 0.3453 | +86.9 % |
+| 0.50 | 0.8379 | 1.1400 | 0.6258 | 0.8633 | +37.9 % |
+| 1.00 | 0.8697 | 1.5773 | 1.4305 | 1.7266 | +20.7 % |
+| 2.00 | 0.9032 | 2.4717 | 3.0972 | 3.4531 | +11.5 % |
+
+*$-Q_{inv}$ in mC/m$^2$.*
+
+**Two things are wrong, and only one of them is small.** The surface potential is not merely inaccurate, it is unphysical: at $V_G$ = 3 V the charge-sheet model reports 2.48 V while the true surface potential is 0.90 V. Nothing pins it, because the model has no inversion charge in Poisson's equation to absorb the extra gate voltage, so it keeps rising almost linearly.
+
+The inversion charge is better behaved, and the error has a shape worth understanding: **+190 %** at 0.05 V of overdrive, **+21 %** at 1.0 V, **+11 %** at 2.0 V. The charge rises exponentially with $\psi_s$ while the model extrapolates it linearly from $V_{th}$, so the relative error is largest just above threshold and decays as $1/(V_G - V_{th})$. Near threshold the sheet model is off by a factor of three; at 2 V of overdrive it is off by a tenth.
+
+Note what the first row is really saying. At 0.05 V of overdrive the two surface potentials differ by only 10 mV - one part in seventy - and the inversion charges differ by a factor of 2.9. Inversion charge is exponential in $\psi_s$, so "the surface potential looks about right" is not a defence: a model that is 1 % off in $\psi_s$ near threshold is 30 % off in the quantity anyone actually uses.
+
+**The error grows as the oxide thins**: at 1 V of overdrive it is +20.7 % at 20 nm and +34.9 % at 2 nm. A thinner oxide has a larger $C_{ox}$, so the same overdrive pushes $\psi_s$ further above $2\phi_F$ - the term the sheet model throws away - while the inversion charge it is being compared against grows more slowly.
+
+At flat band the depletion approximation fails in the other direction: its semiconductor capacitance diverges, so the model falls back to $C = C_{ox}$ exactly where the exact answer is $\epsilon_s/L_D$ in series with $C_{ox}$, i.e. 0.59 $C_{ox}$ against the model's 1.00. $L_D$ = 41 nm.
+
+**How thick is the inversion layer?** The exact profile gives a charge centroid of 2.0-5.0 nm over the overdrive range, with 90 % of the charge inside 5-12 nm. So the docstring's "1-3 nm" is right for the centroid at strong inversion, and optimistic at moderate inversion. A numerical solver would need roughly 0.2 nm near the interface to put ten points across that centroid.
+
+**Four checks, because a closed form nobody checks is just a more confident assertion.**
+
+1. Gauss's law versus the two quadratures that split the charge: $|Q_{sc} - (Q_{inv} + Q_{fix})|/|Q_{sc}|$ is at most **6.5e-08**.
+2. Below threshold the exact solution must approach the depletion one, and it does: 9.1 % apart at $V_G$ = 0.2 V, 0.88 % at 0.8 V. It is not supposed to agree at 0.2 V - there the exact solution is in the Debye regime, where the depletion approximation does not apply at all.
+3. In deep inversion the normalised capacitance must approach 1, and it reaches 0.975 at $V_G$ = 3 V, still climbing.
+4. The fixed charge must sit just under the depletion approximation, because $p = N_A e^{-\psi/V_T} < N_A$ removes part of it: the ratio is 0.87-0.98 of $qN_AW$.
+
+**What this does not do.** It replaces the charge-sheet approximation with the exact solution *of the same classical model* - Boltzmann statistics, no quantum confinement, uniform substrate. Quantum mechanics pushes the inversion charge about a nanometre away from the interface, which raises the effective oxide thickness and lowers $C$ further, so the numbers above are an upper bound on the capacitance and a lower bound on the sheet model's error. That correction is not attempted here.
+
 ## 6. Figures
 
 ![Equilibrium band diagram](../figures/fig01_band_diagram.png)
@@ -106,7 +146,7 @@ This is the same charge-sheet physics that project S1 fits to SPICE data: S1 ext
 
 ![Current continuity check](../figures/fig06_current_profile.png)
 
-![MOS C-V and surface potential](../figures/fig07_mos_cv.png)
+![MOS electrostatics: exact Poisson-Boltzmann versus the charge-sheet model](../figures/fig07_mos_cv.png)
 
 ![Charge-sheet output characteristics](../figures/fig08_charge_sheet.png)
 
